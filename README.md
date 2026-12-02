@@ -2,7 +2,8 @@
 
 Plugin para o Obsidian (desktop **e** Android) que transforma suas notas em um RPG de estudos: XP, níveis por matéria,
 streak com escudos e dia de folga, revisão espaçada com "HP" por nota, missões diárias e desafios gerados por IA
-(Kumon, Feynman e Prova). O contrato técnico completo está em [`SPEC.md`](SPEC.md).
+(Kumon, Feynman e Prova) e, desde a v1.2.0, o **Tutor Kumon-Feynman**. O contrato técnico está em [`SPEC.md`](SPEC.md)
+e as mudanças da v1.2.0 em [`DELTA_SPEC.md`](DELTA_SPEC.md).
 
 ## Instalação (Android / BRAT)
 
@@ -13,7 +14,30 @@ streak com escudos e dia de folga, revisão espaçada com "HP" por nota, missõe
 Cada push na `main` que mude a versão do `manifest.json` publica uma *release* com `main.js`, `manifest.json` e
 `styles.css` (veja [Release](#release)).
 
-## O que o plugin faz (v1.1.1)
+## Tutor Kumon-Feynman (v1.2.0)
+
+- **Fluxo por bloco**: Calibração Diagnóstica (2 questões) → **Ponte Intuitiva** (analogia, limites da regra e
+  micro-checagem) → **N1 → N2 → N3** (baterias com pontuação estrita: só acerto independente pontua; dica, exemplo
+  paralelo e co-construção em escada; Problema de Fronteira no N3; revisão intercalada com notas já estudadas do mesmo
+  módulo) → **Fechamento Feynman** (3 perguntas causais). Pré-Execução antes do N2 (1 linha) e do N3 (até 3 linhas).
+- **Dois pilares** visíveis em pílulas: **Mecânica** e **Conceito** (`Pendente` / `OK` / `Reteste`). Sem os dois em `OK`
+  o bloco vai para **Recuperação Direcionada**, que só começa com o toque em **Iniciar Recuperação** (um por pilar).
+- **Recompensas idempotentes**: XP por slot, bônus de conclusão, HP da nota e Domínio (`srpg_dominio`, 0–5, nunca
+  diminui). O progresso fica gravado no `data.json` a cada resposta: fechar o app ou recarregar o plugin não perde nada.
+- **Gate do Módulo** a cada 3 blocos concluídos na mesma pasta/matéria (caça-erro + simulado de 5 questões sem dicas) e
+  **Prova de Proficiência v2** (5 questões de múltipla escolha distribuídas entre as notas elegíveis).
+- **Modo** automático (texto denso detectado pelo conteúdo) ou manual: Exatas, Texto denso ou Manual/papel (offline).
+- Comandos: *Abrir Tutor Kumon-Feynman da nota ativa* e *Prova de Proficiência (Tutor Kumon-Feynman)*; no Cockpit, o
+  cartão da nota mostra o status e o botão **Estudar com o Tutor**.
+- **Motor pedagógico** (*Configurações → Study RPG*): `v2` (Tutor) ou `v1` (fluxo clássico abaixo). Alternar nunca apaga o
+  progresso do Tutor, e tarefas pendentes continuam sendo concluídas em segundo plano.
+- Falhas técnicas (rede, resposta fora do formato) nunca contam como erro do estudante: aparecem com **Tentar novamente**.
+  Imagens incorporadas na nota viram o marcador `[SEM_LEITURA_VISUAL]` no texto enviado à IA.
+
+Campos gravados no frontmatter pelo Tutor (o restante do YAML é preservado): `srpg_dominio`, `srpg_bloco`,
+`srpg_mecanica` e `srpg_conceito`.
+
+## Fluxo clássico (v1.1.1)
 
 - **Cockpit** (ícone de troféu / comando *Abrir cockpit de estudos*): nível geral, barra de XP, streak, escudos,
   dia de folga, cartão da nota ativa, Missões Diárias e Fila de Revisão (menor HP primeiro).
@@ -72,13 +96,18 @@ npm run build      # type-check + bundle de produção (gera main.js)
 | `src/notas.ts`, `src/frontmatter.ts` | Precedência de metadados, regras de pasta, utilitários de frontmatter |
 | `src/trilha.ts`, `src/mapa.ts` | Gerador de trilha por lista (`slugify`, reutilização de notas) e classificação do Mapa de pré-requisitos |
 | `src/storage.ts` | Filas (`saveQueue`, `frontmatterQueues`), estado padrão, sanitização e recuperação de `loadData()` |
-| `src/engine.ts` | `transactionQueue`, transação em 2 fases, reconciliação, decaimento, bônus de missões, Prova de Proficiência |
+| `src/motor.ts`, `src/motor-base.ts` | Motor clássico: `transactionQueue`, transação em 2 fases, reconciliação, decaimento, bônus de missões, Prova de Proficiência v1 |
+| `src/engine*.ts` | Motor **puro** do Tutor Kumon-Feynman: `dispatch(estado, action) → { nextState, effects }` sem I/O, sem relógio, sem `obsidian` e sem a camada de IA |
+| `src/controller*.ts` | Orquestrador durável: `mutationQueue`, outbox persistida por `effectId`, commits atômicos, retentativas técnicas, recompensas idempotentes |
+| `src/ai-kumon-feynman.ts`, `src/ai-kf-schemas.ts`, `src/ai-prompts.ts` | Os 12 contratos de IA do Tutor sobre `callAIProvider` (schemas validados em runtime, até 2 reparos de formato) |
 | `src/ai.ts` | Cascata de IA: montagem **única** da requisição (`montarRequisicaoChat`: URL + cabeçalhos + corpo, usada pelo teste de conexão e pela geração), normalização de URL/chave/modelo, diagnóstico de erros HTTP, reset diário persistido, timeout, `requestEpoch`, parse JSON, schemas |
-| `src/view.ts`, `src/modal.ts`, `src/settings.ts`, `styles.css` | Interface mobile-first (alvos ≥ 44px, `safe-area`) |
+| `src/view*.ts`, `src/modal*.ts`, `src/ui-comum.ts`, `src/settings.ts`, `styles.css` | Interface mobile-first (alvos ≥ 44px, `safe-area`); `modal-kf*.ts` são as telas do Tutor, do Gate e da Prova v2 |
 
 Toda a lógica fica fora dos módulos que importam o `obsidian`, então roda em Node com adaptadores em memória
 (`src/test-helpers.ts`). `src/arquitetura.test.ts` impede, por teste, imports de módulos Node/Desktop, `requestUrl`
-sem `throw: false`, datas via `toISOString()` e controles de toque menores que 44px.
+sem `throw: false`, datas via `toISOString()` e controles de toque menores que 44px. Nos testes de UI
+(`src/ui-kf.test.ts`), `import "obsidian"` é resolvido para o dublê em memória `src/test-obsidian.ts` (só no bundle de
+testes) e os modais reais do Tutor são exercitados toque a toque.
 
 ### Sobre o comando `npm test`
 

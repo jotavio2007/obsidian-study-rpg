@@ -10,7 +10,7 @@ import { describe, it } from "node:test";
 const RAIZ = process.cwd();
 const ler = (caminho: string): string => readFileSync(join(RAIZ, caminho), "utf8");
 
-const ARQUIVOS_DE_TESTE = new Set(["test-helpers.ts", "test-helpers-kf.ts"]);
+const ARQUIVOS_DE_TESTE = new Set(["test-helpers.ts", "test-helpers-kf.ts", "test-helpers-motor.ts", "test-helpers-motor-kf.ts", "test-obsidian.ts"]);
 const MODULOS_DE_UI = new Set(["modal.ts", "modal-kf.ts", "modal-kf-modulo.ts", "view.ts", "view-desafio.ts", "settings.ts", "contexto.ts"]);
 
 /** Código do plugin que vai para o bundle: `main.ts` + `src/*.ts` (exceto testes e helpers de teste). */
@@ -392,8 +392,11 @@ describe("Release — manifest, versões, .gitignore e scripts", () => {
 	it("script `test`: limpa .test-dist antes de compilar, sem globs de shell, e usa o runner nativo do Node", () => {
 		const teste = pacote.scripts.test;
 		const limpa = teste.indexOf("fs.rmSync('.test-dist',{recursive:true,force:true})");
-		const compila = teste.indexOf("esbuild.buildSync({entryPoints:files,bundle:true,platform:'node',outdir:'.test-dist'})");
+		const compila = teste.indexOf("esbuild.buildSync({entryPoints:files,bundle:true,platform:'node',outdir:'.test-dist',");
 		assert.ok(limpa >= 0 && compila > limpa, "limpeza antes da compilação");
+		// Testes de UI: "obsidian" resolve para o dublê em memória SÓ no bundle de testes (o build de produção não muda).
+		assert.match(teste, /alias:\{obsidian:'\.\/src\/test-obsidian\.ts'\}\}\);/);
+		assert.doesNotMatch(ler("esbuild.config.mjs"), /test-obsidian/);
 		assert.match(teste, /readdirSync\('src'\)\.filter\(f=>f\.endsWith\('\.test\.ts'\)\)\.map\(f=>'src\/'\+f\)/);
 		assert.match(teste, / && node --test /);
 		// O glob é expandido pelo runner do Node (entre aspas), nunca pelo shell.
