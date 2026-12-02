@@ -1,15 +1,29 @@
 /**
- * Infraestrutura de testes (NÃO entra no bundle do plugin): stubs em memória de `StorageAdapter` e
+ * Infraestrutura de testes (NÃO entra no bundle do plugin): dublês em memória de `StorageAdapter` e
  * `HttpClient`. Permite rodar toda a lógica em Node 22 via `npm test`, sem importar o runtime `obsidian`.
  */
 
 import { CascataIA, type ConfigCascata } from "./ai";
 import { diaCivilHoje } from "./dates";
-import { MotorEstudo, type DepsMotor } from "./engine";
+import { dispatch, type EngineResultSemSessao } from "./engine";
+import { MotorEstudo, type DepsMotor } from "./motor";
 import { extrairFrontMatter, montarNota } from "./frontmatter";
 import { normalizarCaminho } from "./notas";
 import { dadosPadrao } from "./storage";
-import type { DadosPlugin, FrontMatter, HttpClient, HttpRequest, HttpResponse, StorageAdapter } from "./types";
+import type {
+	DadosPlugin,
+	EngineAction,
+	FrontMatter,
+	HttpClient,
+	HttpRequest,
+	HttpResponse,
+	ItemBateria,
+	KumonFeynmanSaveState,
+	ModuloProgressState,
+	OperacaoIA,
+	PendingEffect,
+	StorageAdapter,
+} from "./types";
 
 /* -------------------------------- Storage --------------------------------- */
 
@@ -42,7 +56,7 @@ export class MemoriaStorage implements StorageAdapter {
 	falhasLeitura = new Set<string>();
 	/** Se definido, `loadData` lança este erro (ex.: erro de I/O não-JSON). */
 	erroLoadData: Error | null = null;
-	/** Se `true`, TODO `writeFile` falha (ex.: backup do data.json). */
+	/** Se `true`, todo `writeFile` falha (ex.: backup do data.json). */
 	falhaWriteFile = false;
 	/** Caminhos específicos cujo `writeFile` falha. */
 	falhasWriteFile = new Set<string>();
@@ -173,6 +187,19 @@ export class MemoriaStorage implements StorageAdapter {
 		const pasta = normalizarCaminho(origem).split("/").slice(0, -1).join("/");
 		const candidatos = [...this.arquivos.keys()].filter((c) => c.endsWith(`/${comMd}`)).sort();
 		return candidatos.find((c) => c === `${pasta}/${comMd}`) ?? candidatos[0] ?? null;
+	}
+
+	/**
+	 * Embed `![[alvo]]` como `getFirstLinkpathDest` + `getAbstractFileByPath(...) instanceof TFile`: caminho exato (ou
+	 * com `.md`); senão, o arquivo de mesmo nome — preferindo a pasta da nota de origem. `null` se não existir.
+	 */
+	resolverEmbed(linkpath: string, origem: string): string | null {
+		const alvo = normalizarCaminho(linkpath);
+		if (alvo === "") return null;
+		for (const exato of [alvo, `${alvo}.md`]) if (this.arquivos.has(exato)) return exato;
+		const pasta = normalizarCaminho(origem).split("/").slice(0, -1).join("/");
+		const candidatos = [...this.arquivos.keys()].filter((c) => c.endsWith(`/${alvo}`) || c.endsWith(`/${alvo}.md`)).sort();
+		return candidatos.find((c) => c.startsWith(`${pasta}/`)) ?? candidatos[0] ?? null;
 	}
 
 	/* --- atalhos de teste --- */
@@ -394,4 +421,336 @@ export function criarAmbienteIA(
 		...opcoes.config,
 	});
 	return { cascata, http, estado, avisos, persistencias, eventos, relogio };
+}
+
+/* ===================== Motor Kumon-Feynman (testes puros) ===================== */
+
+/** Gerador determinístico de ids para `deps.generateId`. */
+export function geradorIds(prefixo = "id"): () => string {
+	let n = 0;
+	return () => `${prefixo}-${++n}`;
+}
+
+/**
+ * Invariantes da DELTA_SPEC §6.2 checadas em todo resultado de `dispatch` produzido pelos simuladores de teste.
+ * Lança `Error` descritivo na primeira violação.
+ */
+export function verificarInvariantesKF(res: EngineResultSemSessao): void {
+	const falhar = (msg: string): never => {
+		throw new Error(`Invariante violada: ${msg}`);
+	};
+	if (res.stateChanged) {
+		if (res.effects[0]?.tipo !== "PERSISTIR_ESTADO") falhar("effects[0] deve ser PERSISTIR_ESTADO quando stateChanged");
+		const temPendente = res.nextOutbox.some((e) => e.status === "PENDENTE");
+		if (temPendente && res.effects[1]?.tipo !== "PROCESSAR_OUTBOX") falhar("PROCESSAR_OUTBOX deve seguir PERSISTIR_ESTADO");
+	}
+	if (res.effects.some((e) => (e as { tipo: string }).tipo === "CHAMAR_IA")) falhar("effects nunca carrega PendingEffect executável");
+	if (!res.nextOutbox.every((e) => e.status !== "CONCLUIDO")) falhar("outbox com efeito CONCLUIDO");
+	if (new Set(res.nextOutbox.map((e) => e.effectId)).size !== res.nextOutbox.length) falhar("effectId duplicado na outbox");
+	const s = res.nextState;
+	if (s?.bateriaAtual) {
+		if (s.faseAtual === "N1" && s.bateriaAtual.length !== 3) falhar("N1 exige 3 slots");
+		if ((s.faseAtual === "N2" || s.faseAtual === "N3") && s.bateriaAtual.length !== 5) falhar(`${s.faseAtual} exige 5 slots`);
+		if (s.faseAtual === "N3" && s.bateriaAtual[4]?.origem !== "FRONTEIRA") falhar("N3 exige FRONTEIRA no slot 4");
+	}
+	if (s?.faseAtual === "FEYNMAN" && s.feynmanPerguntas.length !== 3) falhar("FEYNMAN exige 3 perguntas");
+	if (s && (s.dominioAtual < 0 || s.dominioAtual > 5)) falhar("dominioAtual fora de 0..5");
+}
+
+/** Comportamento configurável do tutor falso (respostas da "IA" por convenção de texto). */
+export interface ComportamentoTutor {
+	/** Avaliações do diagnóstico. */
+	diagnostico: [boolean, boolean];
+	/** Índice correto da micro-checagem. */
+	microCheckCorreto: 0 | 1 | 2;
+	/** Resposta de item é correta se contiver este texto. */
+	itemCorretoSe: string;
+	/** Pré-Execução aprovada se o texto contiver isto. */
+	preAprovadaSe: string;
+	/** Feynman aprovado se a resposta contiver isto. */
+	feynmanAprovadoSe: string;
+	/** Caça-erro aprovado se a resposta contiver isto. */
+	cacaErroAprovadoSe: string;
+	/** Questão do simulado correta se a resposta contiver isto. */
+	simuladoCorretoSe: string;
+	/** Força repetição de enunciados nas N primeiras gerações de Gate. */
+	gatesRepetidos: number;
+	/** Falhas técnicas a injetar por operação (consumidas em ordem). */
+	falhasTecnicas: Partial<Record<OperacaoIA, number>>;
+}
+
+/** Simula o `data.json` + controller num ambiente 100% puro: roteia actions, aplica resultados e "executa" a outbox. */
+export class SimuladorKF {
+	kumonFeynman: Record<string, KumonFeynmanSaveState> = {};
+	moduloProgress: Record<string, ModuloProgressState> = {};
+	outbox: PendingEffect[] = [];
+	recompensasAplicadasIds: string[] = [];
+	/** Frontmatter aplicado por nota (efeitos ATUALIZAR_FRONTMATTER / srpg_dominio confirmados). */
+	frontmatter = new Map<string, Record<string, unknown>>();
+	/** Ordem das escritas de frontmatter confirmadas. */
+	escritas: Array<{ notaPath: string; campos: Record<string, unknown> }> = [];
+	xp = 0;
+	hp: Record<string, number> = {};
+	resultados: EngineResultSemSessao[] = [];
+	errosTecnicos: string[] = [];
+	ms = Date.UTC(2026, 0, 10, 12);
+	readonly gerarId = geradorIds("kf");
+	private contadorGate = 0;
+	tutor: ComportamentoTutor = {
+		diagnostico: [false, false],
+		microCheckCorreto: 0,
+		itemCorretoSe: "certo",
+		preAprovadaSe: "ok",
+		feynmanAprovadoSe: "causal",
+		cacaErroAprovadoSe: "erro",
+		simuladoCorretoSe: "certo",
+		gatesRepetidos: 0,
+		falhasTecnicas: {},
+	};
+
+	agoraIso(): string {
+		this.ms += 60_000;
+		return new Date(this.ms).toISOString();
+	}
+
+	estado(notaPath: string): KumonFeynmanSaveState {
+		const estado = this.kumonFeynman[notaPath];
+		if (!estado) throw new Error(`sem sessão para ${notaPath}`);
+		return estado;
+	}
+
+	/** Rota: sessão/módulo do escopo da action (como o controller real faz). */
+	private rotear(acao: EngineAction, notaPath?: string): { estado: KumonFeynmanSaveState | null; modulo: ModuloProgressState | null } {
+		let estado: KumonFeynmanSaveState | null = notaPath ? (this.kumonFeynman[notaPath] ?? null) : null;
+		let materia: string | undefined;
+		const sessionId = (acao as { sessionId?: string }).sessionId;
+		const gateCycleId = (acao as { gateCycleId?: string }).gateCycleId;
+		const effectId = (acao as { effectId?: string }).effectId;
+		if (acao.tipo === "INICIAR_BLOCO") {
+			materia = acao.materiaModulo;
+			estado = this.kumonFeynman[acao.notaPath] ?? null;
+		}
+		if (sessionId) estado = Object.values(this.kumonFeynman).find((e) => e.sessionId === sessionId) ?? null;
+		if (gateCycleId) materia = Object.values(this.moduloProgress).find((m) => m.gateCycleId === gateCycleId)?.materiaModulo;
+		if (effectId && !sessionId && !gateCycleId) {
+			const efeito = this.outbox.find((e) => e.effectId === effectId);
+			if (efeito?.scope.startsWith("SESSION:")) {
+				const sid = efeito.scope.slice("SESSION:".length);
+				estado = Object.values(this.kumonFeynman).find((e) => e.sessionId === sid) ?? null;
+			} else if (efeito?.scope.startsWith("MODULE:")) {
+				materia = efeito.scope.slice("MODULE:".length);
+			}
+		}
+		materia ??= estado?.materiaModulo;
+		return { estado, modulo: materia ? (this.moduloProgress[materia] ?? null) : null };
+	}
+
+	despachar(acao: EngineAction, notaPath?: string): EngineResultSemSessao {
+		const { estado, modulo } = this.rotear(acao, notaPath);
+		const res = dispatch(estado, modulo, this.outbox, { recompensasAplicadasIds: this.recompensasAplicadasIds }, acao, {
+			nowIso: this.agoraIso(),
+			generateId: this.gerarId,
+		});
+		verificarInvariantesKF(res);
+		this.resultados.push(res);
+		if (res.stateChanged) {
+			if (res.nextState) this.kumonFeynman[res.nextState.notaPath] = res.nextState;
+			if (res.nextModuloState) this.moduloProgress[res.nextModuloState.materiaModulo] = res.nextModuloState;
+			this.outbox = res.nextOutbox;
+			this.recompensasAplicadasIds = res.nextRecompensasAplicadasIds;
+		}
+		for (const efeito of res.effects) if (efeito.tipo === "EXIBIR_ERRO_TECNICO") this.errosTecnicos.push(efeito.mensagem);
+		return res;
+	}
+
+	pendentes(operacao?: OperacaoIA): Array<Extract<PendingEffect, { tipo: "CHAMAR_IA" }>> {
+		return this.outbox.filter(
+			(e): e is Extract<PendingEffect, { tipo: "CHAMAR_IA" }> =>
+				e.tipo === "CHAMAR_IA" && e.status === "PENDENTE" && (operacao === undefined || e.payload.operacao === operacao),
+		);
+	}
+
+	/** Resposta do tutor falso para um `CHAMAR_IA` (mapeada para a action de resultado correlacionada). */
+	respostaPara(efeito: Extract<PendingEffect, { tipo: "CHAMAR_IA" }>): EngineAction {
+		const p = efeito.payload;
+		const effectId = efeito.effectId;
+		const t = this.tutor;
+		switch (p.operacao) {
+			case "gerarDiagnostico":
+				return {
+					tipo: "DIAGNOSTICO_GERADO",
+					effectId,
+					sessionId: p.sessionId,
+					questoes: [
+						{ id: "d1", nivel: 1, enunciado: "Diag 1", gabaritoInterno: "g1" },
+						{ id: "d2", nivel: 2, enunciado: "Diag 2", gabaritoInterno: "g2" },
+					],
+				};
+			case "avaliarDiagnostico":
+				return { tipo: "RESULTADO_DIAGNOSTICO", effectId, sessionId: p.sessionId, avaliacoes: [...t.diagnostico] as [boolean, boolean] };
+			case "gerarPonteIntuitiva":
+				return {
+					tipo: "PONTE_GERADA",
+					effectId,
+					sessionId: p.sessionId,
+					ponte: {
+						analogia: "Analogia",
+						limitesRegra: "Limites",
+						microCheck: { pergunta: "Micro?", opcoes: ["a", "b", "c"], indiceCorreto: t.microCheckCorreto, explicacao: "Explicação" },
+						tentativas: 0,
+						concluida: false,
+						feedbackAtual: "",
+					},
+				};
+			case "gerarBateria": {
+				const total = p.args.nivel === 1 ? 3 : 5;
+				return {
+					tipo: "BATERIA_GERADA",
+					effectId,
+					sessionId: p.sessionId,
+					nivel: p.args.nivel,
+					itens: Array.from({ length: total }, (_, i) => ({
+						enunciado: `N${p.args.nivel} item ${i} (${effectId})`,
+						origem: "ATUAL" as const,
+						notaOrigemPath: p.args.notaPath,
+						gabaritoInterno: `gab ${i}`,
+					})),
+				};
+			}
+			case "avaliarPreExecucao": {
+				const aprovada = p.args.texto.includes(t.preAprovadaSe);
+				return { tipo: "RESULTADO_PRE_EXECUCAO", effectId, sessionId: p.sessionId, nivel: p.args.nivel, aprovada, feedback: aprovada ? "Boa." : "Incompleto.", exemploModelo: "Modelo" };
+			}
+			case "avaliarRespostaItem": {
+				const correta = p.args.resposta.includes(t.itemCorretoSe);
+				return {
+					tipo: "RESULTADO_AVALIACAO_ITEM",
+					effectId,
+					sessionId: p.sessionId,
+					slotIndex: p.args.slotIndex,
+					correta,
+					feedback: correta ? "Correto." : "Revise.",
+					...(correta ? {} : { microDica: "Dica", exemploParalelo: "Exemplo", coConstrucaoPassos: ["Passo 1", "Passo 2"], lacuna: "Lacuna X" }),
+				};
+			}
+			case "gerarItemSubstituto":
+				return { tipo: "ITEM_SUBSTITUTO_GERADO", effectId, sessionId: p.sessionId, slotIndex: p.args.slotIndex, enunciado: `Substituto ${p.args.slotIndex}`, gabaritoInterno: "gs" };
+			case "avaliarFeynman": {
+				const aprovado = p.args.resposta.includes(t.feynmanAprovadoSe);
+				return { tipo: "RESULTADO_FEYNMAN", effectId, sessionId: p.sessionId, indice: p.args.indice, aprovado, notaCausal: aprovado ? 5 : 1, lacunaDetectada: aprovado ? "" : `Lacuna F${p.args.indice}`, feedbackTutor: aprovado ? "Causal." : "Faltou o porquê.", respostaModelo: `Modelo F${p.args.indice}` };
+			}
+			case "gerarVariacaoFeynman":
+				return { tipo: "VARIACAO_FEYNMAN_GERADA", effectId, sessionId: p.sessionId, indice: p.args.indice, perguntaVariacao: `Variação ${p.args.indice}`, respostaModelo: `Modelo V${p.args.indice}` };
+			case "gerarGateModulo": {
+				const repetir = this.contadorGate < t.gatesRepetidos;
+				const lote = repetir ? 0 : ++this.contadorGate + 1000;
+				if (repetir) this.contadorGate++;
+				const notas = p.args.notasModulo.map((n) => n.path);
+				return {
+					tipo: "GATE_GERADO",
+					effectId,
+					gateCycleId: p.gateCycleId,
+					cacaErro: { textoComErro: "Texto com erro", explicacaoGabarito: "Gabarito" },
+					simulado: Array.from({ length: 5 }, (_, i) => ({ enunciado: `Simulado ${lote}-${i}`, notaOrigemPath: notas[i % Math.max(1, notas.length)] ?? "", gabaritoInterno: "g" })),
+				};
+			}
+			case "avaliarCacaErro": {
+				const ok = p.args.resposta.includes(t.cacaErroAprovadoSe);
+				return { tipo: "RESULTADO_CACA_ERRO", effectId, gateCycleId: p.gateCycleId, identificouErro: ok, explicouCausa: ok, apresentouCorrecao: ok, feedback: ok ? "Achou." : "Não achou." };
+			}
+			case "avaliarSimuladoModulo":
+				return {
+					tipo: "RESULTADO_SIMULADO_MODULO",
+					effectId,
+					gateCycleId: p.gateCycleId,
+					resultadosSimulado: p.args.respostas.map((resposta, indice) => ({ indice, correta: resposta.includes(t.simuladoCorretoSe), notaOrigemPath: p.args.questoes[indice].notaOrigemPath, explicacao: "" })),
+				};
+		}
+	}
+
+	/** Executa UM efeito pendente (como o controller): IA → action de resultado; frontmatter/recompensa → EFEITO_CONCLUIDO. */
+	executar(efeito: PendingEffect): void {
+		if (efeito.tipo === "CHAMAR_IA") {
+			const restantes = this.tutor.falhasTecnicas[efeito.payload.operacao] ?? 0;
+			if (restantes > 0) {
+				this.tutor.falhasTecnicas[efeito.payload.operacao] = restantes - 1;
+				this.despachar({ tipo: "EFEITO_FALHOU", effectId: efeito.effectId, motivo: "REDE", mensagem: "offline" });
+				return;
+			}
+			this.despachar(this.respostaPara(efeito));
+			return;
+		}
+		if (efeito.tipo === "ATUALIZAR_FRONTMATTER") {
+			const { notaPath, ...campos } = efeito.payload;
+			const atual = this.frontmatter.get(notaPath) ?? {};
+			if (typeof campos.srpg_dominio === "number") campos.srpg_dominio = Math.max(Number(atual.srpg_dominio ?? 0), campos.srpg_dominio);
+			this.frontmatter.set(notaPath, { ...atual, ...campos });
+			this.escritas.push({ notaPath, campos });
+		} else {
+			const chave = efeito.recompensaChave;
+			if (!this.recompensasAplicadasIds.includes(chave)) {
+				const p = efeito.payload;
+				if (p.campo === "xp") this.xp += p.xpDelta;
+				else if (p.campo === "hpPercentual") {
+					const sid = efeito.scope.slice("SESSION:".length);
+					const nota = p.notaPath ?? Object.values(this.kumonFeynman).find((e) => e.sessionId === sid)?.notaPath ?? sid;
+					this.hp[nota] = p.hpAlvoPercentual;
+				} else {
+					const atual = this.frontmatter.get(p.notaPath) ?? {};
+					this.frontmatter.set(p.notaPath, { ...atual, srpg_dominio: Math.max(Number(atual.srpg_dominio ?? 0), p.valorFinal) });
+					this.escritas.push({ notaPath: p.notaPath, campos: { srpg_dominio: p.valorFinal } });
+				}
+			}
+		}
+		this.despachar({ tipo: "EFEITO_CONCLUIDO", effectId: efeito.effectId });
+	}
+
+	/** Drena a outbox (efeitos PENDENTE, em ordem) até esvaziar ou atingir `limite` execuções. */
+	processar(limite = 500): void {
+		for (let i = 0; i < limite; i++) {
+			const proximo = this.outbox.find((e) => e.status === "PENDENTE");
+			if (!proximo) return;
+			this.executar(proximo);
+		}
+		throw new Error("processar: limite de execuções atingido (loop?)");
+	}
+
+	/** Drena apenas os efeitos externos (frontmatter/recompensas), mantendo os CHAMAR_IA pendentes. */
+	processarExternos(): void {
+		for (;;) {
+			const proximo = this.outbox.find((e) => e.status === "PENDENTE" && e.tipo !== "CHAMAR_IA");
+			if (!proximo) return;
+			this.executar(proximo);
+		}
+	}
+
+	iniciar(notaPath: string, materiaModulo = "Física::Mecânica", extras: Partial<Extract<EngineAction, { tipo: "INICIAR_BLOCO" }>> = {}): EngineResultSemSessao {
+		return this.despachar({
+			tipo: "INICIAR_BLOCO",
+			notaPath,
+			materiaModulo,
+			blocoNumero: 1,
+			dominioFrontmatter: 0,
+			textoNota: "Texto curto com $x^2$.",
+			candidatasIntercalacao: [],
+			...extras,
+		});
+	}
+
+	/** Resolve a bateria atual respondendo cada slot com `resposta(slot)` (aplica efeitos após cada resposta). */
+	resolverBateria(notaPath: string, resposta: (slotIndex: number, item: ItemBateria) => string | "DICA"): void {
+		for (let guarda = 0; guarda < 100; guarda++) {
+			this.processar();
+			const estado = this.estado(notaPath);
+			const nivel = estado.faseAtual;
+			if ((nivel !== "N1" && nivel !== "N2" && nivel !== "N3") || !estado.bateriaAtual) return;
+			const item = estado.bateriaAtual[estado.indiceSlotAtual];
+			if (!item || item.statusResolucao !== "PENDENTE") return;
+			const r = resposta(estado.indiceSlotAtual, item);
+			this.despachar(r === "DICA" ? { tipo: "PEDIR_DICA_SLOT" } : { tipo: "SUBMETER_RESPOSTA_ITEM", resposta: r }, notaPath);
+			this.processar();
+			const depois = this.estado(notaPath);
+			if (depois.faseAtual !== nivel || depois.bateriaAtual !== null && depois.bateriaAtual[0]?.id !== estado.bateriaAtual[0]?.id) return;
+		}
+	}
 }

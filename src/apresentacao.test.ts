@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { faixaHp, formatarNota, mensagemSessao, resumoNivel, textoStreak } from "./apresentacao";
-import type { SessaoConcluida } from "./engine";
+import type { SessaoConcluida } from "./motor";
 
 function sessao(sobrescrever: Partial<SessaoConcluida> = {}): SessaoConcluida {
 	return {

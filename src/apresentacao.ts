@@ -3,7 +3,7 @@
  * Nenhuma função aqui toca o DOM nem importa o runtime do Obsidian.
  */
 
-import type { SessaoConcluida } from "./engine";
+import type { SessaoConcluida } from "./motor";
 import { nivelPorXp, progressoNivel, xpDoNivel, type NomeMissao } from "./math";
 import type { TipoSessao } from "./types";
 

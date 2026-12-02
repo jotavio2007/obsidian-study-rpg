@@ -5,12 +5,15 @@
 
 import type { App, Modal } from "obsidian";
 import type { CascataIA } from "./ai";
-import type { MotorEstudo } from "./engine";
+import type { ControladorKF } from "./controller";
+import type { MotorEstudo } from "./motor";
 
 export interface ContextoUI {
 	readonly app: App;
 	readonly engine: MotorEstudo;
 	readonly ia: CascataIA;
+	/** Orquestrador durável do Tutor Kumon-Feynman (motor v2). */
+	readonly kf: ControladorKF;
 	readonly manifestId: string;
 	/** Abre as configurações do plugin (CTA "Configurar IA"). */
 	abrirConfiguracoes(): void;
@@ -18,6 +21,12 @@ export interface ContextoUI {
 	abrirCadastro(caminho: string): void;
 	/** Abre o modal "Gerar trilha por lista" (Fase 2). */
 	abrirTrilha(): void;
+	/** Abre o Tutor Kumon-Feynman da nota (cria ou retoma a sessão). */
+	abrirTutor(caminho: string): void;
+	/** Abre o Gate do Módulo (`materia::pasta`). */
+	abrirGate(materiaModulo: string): void;
+	/** Abre a Prova de Proficiência v2 (matéria opcional). */
+	abrirProficienciaKF(materia: string | null): void;
 	/** Avisado pelos modais do plugin ao fechar (o plugin fecha os que restarem no `onunload`). */
 	modalFechado(modal: Modal): void;
 }

@@ -2,7 +2,7 @@
 // guarda de conteúdo e a transação em 2 fases com VÁRIAS notas (falha parcial mantida pendente + reconciliação).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { MSG_CONTEUDO_INSUFICIENTE } from "./engine";
+import { MSG_CONTEUDO_INSUFICIENTE } from "./motor";
 import { MemoriaStorage, criarAmbienteMotor, type AmbienteMotor } from "./test-helpers";
 import type { DadosPlugin } from "./types";
 
@@ -284,7 +284,7 @@ describe("Prova de Proficiência — validações", () => {
 	it("o bloqueio por schema futuro também vale para a prova", async () => {
 		const amb = criarAmbienteMotor();
 		arvore(amb.storage);
-		amb.storage.dadosBrutos = JSON.stringify({ schemaVersion: 2 });
+		amb.storage.dadosBrutos = JSON.stringify({ schemaVersion: 3 });
 		await amb.motor.carregar();
 		const r = await fazerProva(amb, 4);
 		assert.ok(!r.ok && r.motivo === "bloqueado");

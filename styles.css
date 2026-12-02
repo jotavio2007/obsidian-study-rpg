@@ -750,6 +750,146 @@
 	gap: 8px;
 }
 
+/* ------------------------- Tutor Kumon-Feynman (modais) -------------------- */
+
+.srpg-kf {
+	--srpg-toque: 44px;
+	--srpg-raio: 10px;
+	--srpg-gap: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+	padding-left: max(0px, env(safe-area-inset-left));
+	padding-right: max(0px, env(safe-area-inset-right));
+	overflow-wrap: anywhere;
+}
+
+.srpg-kf .srpg-modal__rodape {
+	display: flex;
+	flex-wrap: wrap;
+	margin-top: 4px;
+}
+
+.srpg-kf__corpo {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 12px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--srpg-raio);
+	background: var(--background-secondary);
+	color: var(--text-normal);
+}
+
+.srpg-kf__mensagem {
+	padding: 8px 12px;
+	border-radius: var(--srpg-raio);
+	background: var(--background-modifier-hover);
+}
+
+.srpg-kf__erro {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.srpg-kf__erro p {
+	margin: 0;
+}
+
+.srpg-kf__slots {
+	gap: 6px;
+}
+
+.srpg-kf__slot--atual {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+}
+
+.srpg-kf__feynman {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 0;
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.srpg-kf__feynman:first-of-type {
+	border-top: none;
+}
+
+.srpg-kf__feynman--atual {
+	padding: 10px;
+	border: 1px solid var(--interactive-accent);
+	border-radius: var(--srpg-raio);
+}
+
+/* Barra de progresso Ponte → N1 → N2 → N3 → Feynman (passos, sem cronômetro). */
+.srpg-etapas {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.srpg-etapa {
+	flex: 1 1 56px;
+	min-width: 0;
+	padding: 6px 4px;
+	border-bottom: 4px solid var(--background-modifier-border);
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	text-align: center;
+}
+
+.srpg-etapa--atual {
+	border-bottom-color: var(--interactive-accent);
+	color: var(--text-normal);
+	font-weight: var(--font-semibold);
+}
+
+.srpg-etapa--feita {
+	border-bottom-color: var(--color-green, #3bb273);
+	color: var(--text-normal);
+}
+
+.srpg-etapa--pulada {
+	border-bottom-style: dashed;
+	text-decoration: line-through;
+}
+
+/* Pílulas Mecânica / Conceito / Domínio / HP. */
+.srpg-pilula {
+	gap: 2px;
+}
+
+.srpg-pilula__rotulo {
+	opacity: 0.85;
+}
+
+.srpg-pilula__valor {
+	font-weight: var(--font-semibold);
+}
+
+/* Altura dada por `rows` (2 na Pré-Execução N2; 4 na N3, respostas abertas e Feynman) — nunca abaixo de 44px. */
+.srpg-textarea--linhas {
+	min-height: 44px;
+	height: auto;
+}
+
+.srpg-opcao--escolhida {
+	border-color: var(--interactive-accent);
+	box-shadow: inset 0 0 0 2px var(--interactive-accent);
+}
+
+.srpg-opcao--escolhida .srpg-opcao__letra {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
 /* ------------------------------- Configurações ---------------------------- */
 
 .srpg-settings {

@@ -10,21 +10,17 @@
  */
 
 import { ItemView, MarkdownView, Notice, TFile, debounce, type Debouncer, type WorkspaceLeaf } from "obsidian";
-import type { ContextoNota, CorrecaoFeynman, PerguntaFeynman, Questao } from "./ai";
 import {
 	DESCRICAO_MISSAO,
 	DIAS_SEMANA,
 	ROTULO_MISSAO,
 	ROTULO_TIPO_SESSAO,
 	faixaHp,
-	formatarNota,
 	mensagemSessao,
 	resumoNivel,
 	textoStreak,
 } from "./apresentacao";
 import type { ContextoUI } from "./contexto";
-import type { SessaoConcluida } from "./engine";
-import { removerFrontMatter } from "./frontmatter";
 import type { ItemMapa, Mapa, PrerequisitoMapa } from "./mapa";
 import { ESCUDOS_MAXIMOS, NIVEL_DOMINIO_MAXIMO, resetarMissoesSeNecessario, todasMissoesConcluidas, type NomeMissao } from "./math";
 import {
@@ -38,125 +34,15 @@ import {
 	type NotaEstudo,
 } from "./notas";
 import type { Dificuldade, ModoDesafio, TipoSessao } from "./types";
+import { criarBarra, criarBotao, criarPontos, copiarTexto } from "./ui-comum";
+import { pintarSecaoTutor } from "./view-kf";
+import { PainelDesafio, ROTULO_MODO, lerConteudoNota, type AbaCockpit } from "./view-desafio";
 
 export const VIEW_TYPE_COCKPIT = "study-rpg-cockpit";
 
 const TIPOS_MANUAIS: readonly TipoSessao[] = ["revisao", "exercicios", "feynman", "simulado"];
 
-const ROTULO_MODO: Readonly<Record<ModoDesafio, string>> = {
-	kumon: "Kumon · 5 questões de fixação",
-	feynman: "Feynman · explique com suas palavras",
-	prova: "Prova · simulado rápido (4 questões)",
-};
-
-const TIPO_DO_MODO: Readonly<Record<ModoDesafio, TipoSessao>> = {
-	kumon: "exercicios",
-	feynman: "feynman",
-	prova: "simulado",
-};
-
-type Aba = "cockpit" | "mapa";
-
-type FaseDesafio = "carregando" | "pergunta" | "feynman-resposta" | "feynman-avaliando" | "resultado" | "erro";
-
-interface EstadoDesafio {
-	modo: ModoDesafio;
-	/** Prova de Proficiência (4 questões, registrada via `concluirProva`) — só nasce na aba Mapa. */
-	proficiencia: boolean;
-	/** Aba para a qual voltar ao fechar. */
-	origem: Aba;
-	caminho: string;
-	titulo: string;
-	contexto: ContextoNota;
-	fase: FaseDesafio;
-	/** Nome do provedor sendo consultado (spinner). */
-	provedor: string | null;
-	questoes: Questao[];
-	indice: number;
-	escolhas: Array<number | null>;
-	pergunta: PerguntaFeynman | null;
-	/** Resposta do estudante (mantida em memória durante todo o fluxo — nunca se perde numa falha). */
-	respostaTexto: string;
-	correcao: CorrecaoFeynman | null;
-	mensagem: string | null;
-	/** Motivo de cada provedor que falhou (HTTP + mensagem da API + URL final), para depuração. */
-	detalhes: string[];
-	semProvedor: boolean;
-	sessao: SessaoConcluida | null;
-	registrando: boolean;
-	registroFalhou: boolean;
-}
-
-/* ---------------------------------- Helpers DOM --------------------------- */
-
-type VarianteBotao = "padrao" | "cta" | "perigo";
-
-interface OpcoesBotao {
-	variante?: VarianteBotao;
-	desabilitado?: boolean;
-	aria?: string;
-	classe?: string;
-}
-
-function criarBotao(pai: HTMLElement, texto: string, aoClicar: () => void, opcoes: OpcoesBotao = {}): HTMLButtonElement {
-	const classes = ["srpg-btn"];
-	if (opcoes.variante === "cta") classes.push("mod-cta");
-	if (opcoes.variante === "perigo") classes.push("mod-warning");
-	if (opcoes.classe) classes.push(opcoes.classe);
-	const botao = pai.createEl("button", { cls: classes, text: texto });
-	botao.type = "button";
-	if (opcoes.aria) botao.setAttr("aria-label", opcoes.aria);
-	if (opcoes.desabilitado) botao.disabled = true;
-	botao.addEventListener("click", () => {
-		if (!botao.disabled) aoClicar();
-	});
-	return botao;
-}
-
-function criarBarra(pai: HTMLElement, percentual: number, classe: string, rotulo: string): HTMLElement {
-	const trilho = pai.createDiv({ cls: "srpg-barra" });
-	trilho.setAttr("role", "progressbar");
-	trilho.setAttr("aria-label", rotulo);
-	trilho.setAttr("aria-valuemin", 0);
-	trilho.setAttr("aria-valuemax", 100);
-	const pct = Math.max(0, Math.min(100, Math.round(percentual)));
-	trilho.setAttr("aria-valuenow", pct);
-	const preenchimento = trilho.createDiv({ cls: ["srpg-barra__fill", classe] });
-	preenchimento.style.setProperty("--srpg-pct", `${pct}%`);
-	return trilho;
-}
-
-function criarPontos(pai: HTMLElement, nivel: number, maximo: number): void {
-	const pontos = pai.createSpan({ cls: "srpg-pontos" });
-	pontos.setAttr("aria-hidden", "true");
-	for (let i = 0; i < maximo; i++) {
-		pontos.createSpan({ cls: i < nivel ? "srpg-ponto srpg-ponto--cheio" : "srpg-ponto" });
-	}
-}
-
-async function copiarTexto(texto: string): Promise<boolean> {
-	try {
-		await navigator.clipboard.writeText(texto);
-		return true;
-	} catch {
-		// fallback para ambientes sem Clipboard API
-	}
-	const area = document.createElement("textarea");
-	area.value = texto;
-	area.setAttribute("readonly", "");
-	area.style.position = "fixed";
-	area.style.opacity = "0";
-	document.body.appendChild(area);
-	area.select();
-	let ok = false;
-	try {
-		ok = document.execCommand("copy");
-	} catch {
-		ok = false;
-	}
-	area.remove();
-	return ok;
-}
+type Aba = AbaCockpit;
 
 /* ----------------------------------- View --------------------------------- */
 
@@ -177,7 +63,8 @@ export class CockpitView extends ItemView {
 	private caminhoAtivo: string | null = null;
 	private dificuldadeSessao: Dificuldade | null = null;
 	private modoIA: ModoDesafio = "kumon";
-	private desafio: EstadoDesafio | null = null;
+	/** Desafio com IA / Prova v1 em andamento (pintado no cartão). */
+	private readonly painel: PainelDesafio;
 	/** Evita toque duplo: enquanto uma operação de progressão está em curso, os botões ficam desabilitados. */
 	private ocupado = false;
 	private tokenCartao = 0;
@@ -192,6 +79,21 @@ export class CockpitView extends ItemView {
 		private readonly ctx: ContextoUI,
 	) {
 		super(leaf);
+		this.painel = new PainelDesafio({
+			ctx,
+			cartao: () => this.cartaoEl,
+			dificuldadeSessao: () => this.dificuldadeSessao,
+			ocupado: () => this.ocupado,
+			invalidarCartao: () => {
+				this.tokenCartao++;
+			},
+			irPara: async (aba) => {
+				if (aba) this.aba = aba;
+				await this.renderTudo();
+			},
+			renderCartao: () => this.renderCartao(),
+			agendarRender: () => this.agendarRender(),
+		});
 		this.renderAdiado = debounce(
 			() => {
 				void this.renderTudo();
@@ -236,6 +138,7 @@ export class CockpitView extends ItemView {
 		this.registerEvent(this.app.vault.on("rename", () => this.agendarRender()));
 		this.registerEvent(this.app.vault.on("delete", () => this.agendarRender()));
 		this.register(this.ctx.engine.escutar(() => this.agendarRender()));
+		this.register(this.ctx.kf.escutar(() => this.agendarRender()));
 
 		this.caminhoAtivo = this.arquivoAtivo()?.path ?? null;
 		await this.renderTudo();
@@ -247,10 +150,7 @@ export class CockpitView extends ItemView {
 	override async onClose(): Promise<void> {
 		this.fechada = true;
 		this.renderAdiado.cancel(); // um render agendado leria todas as notas do vault depois de fechar
-		if (this.desafio && (this.desafio.fase === "carregando" || this.desafio.fase === "feynman-avaliando")) {
-			this.ctx.ia.cancelar();
-		}
-		this.desafio = null;
+		this.painel.descartar();
 	}
 
 	/* ------------------------------- Eventos -------------------------------- */
@@ -581,8 +481,16 @@ export class CockpitView extends ItemView {
 			for (const pre of item.prerequisitos) this.pintarPrerequisito(ul, item, pre);
 		}
 
-		if (permiteProva) {
-			criarBotao(li, "Prova de Proficiência", () => void this.iniciarProva(nota), {
+		if (permiteProva && this.ctx.kf.ativo) {
+			// Motor v2: Prova de Proficiência v2 da matéria (5 questões distribuídas entre as notas elegíveis).
+			const materia = nota.materia;
+			criarBotao(li, "Prova de Proficiência", () => this.ctx.abrirProficienciaKF(materia), {
+				classe: "srpg-btn--bloco",
+				desabilitado: !temIA || this.ctx.engine.bloqueado,
+				aria: `Fazer a Prova de Proficiência de ${rotuloMateria(materia ?? "")}`,
+			});
+		} else if (permiteProva) {
+			criarBotao(li, "Prova de Proficiência", () => void this.painel.iniciarProva(nota), {
 				classe: "srpg-btn--bloco",
 				desabilitado: !temIA || this.ocupado || this.ctx.ia.inFlight || this.ctx.engine.bloqueado,
 				aria: `Fazer a Prova de Proficiência de ${nota.topico ?? nota.titulo}`,
@@ -621,50 +529,16 @@ export class CockpitView extends ItemView {
 		}
 	}
 
-	/** Prova de Proficiência (4 questões sobre a nota alvo). O motor bloqueia notas com menos de 200 caracteres úteis. */
-	private async iniciarProva(nota: NotaEstudo): Promise<void> {
-		if (this.desafio || this.ctx.ia.inFlight || this.ocupado) return;
-		const conteudo = await this.ctx.engine.lerConteudoParaProva(nota.path);
-		if (!conteudo.ok) return; // o motor já exibiu o Notice ("Adicione conteúdo à nota antes de desafiá-la")
-		const titulo = nota.topico ?? nota.titulo;
-		const desafio: EstadoDesafio = {
-			modo: "prova",
-			proficiencia: true,
-			origem: "mapa",
-			caminho: nota.path,
-			titulo,
-			contexto: { titulo, materia: nota.materia, conteudo: conteudo.conteudo },
-			fase: "carregando",
-			provedor: null,
-			questoes: [],
-			indice: 0,
-			escolhas: [],
-			pergunta: null,
-			respostaTexto: "",
-			correcao: null,
-			mensagem: null,
-			detalhes: [],
-			semProvedor: false,
-			sessao: null,
-			registrando: false,
-			registroFalhou: false,
-		};
-		this.desafio = desafio;
-		this.aba = "cockpit"; // o painel do desafio vive no Cockpit; ao fechar, volta ao Mapa
-		await this.renderTudo();
-		await this.buscarQuestoes(desafio);
-	}
-
 	/* ------------------------------ Cartão da nota -------------------------- */
 
 	private async renderCartao(): Promise<void> {
 		const token = ++this.tokenCartao;
 		const el = this.cartaoEl;
 
-		if (this.desafio) {
+		if (this.painel.ativo) {
 			// Não recria a UI enquanto o estudante digita a explicação do Feynman.
-			if (this.desafio.fase === "feynman-resposta" && el.contains(document.activeElement)) return;
-			this.pintarDesafio();
+			if (this.painel.digitando(el)) return;
+			this.painel.pintar();
 			return;
 		}
 
@@ -762,7 +636,18 @@ export class CockpitView extends ItemView {
 			botao.createSpan({ cls: "srpg-btn__xp", text: xp });
 		}
 
-		// Desafio com IA.
+		// Motor v2: o Tutor Kumon-Feynman substitui o Desafio com IA clássico (feature flag `srpg_motor`).
+		if (this.ctx.kf.ativo) {
+			pintarSecaoTutor(card, this.ctx, nota.path, this.ocupado);
+		} else {
+			this.pintarDesafioClassico(card, nota);
+		}
+
+		this.pintarNotebook(card, nota);
+	}
+
+	/** Desafio com IA do fluxo clássico (`srpg_motor: "v1"`). */
+	private pintarDesafioClassico(card: HTMLElement, nota: NotaEstudo): void {
 		card.createEl("h4", { cls: "srpg-subtitulo", text: "Desafio com IA" });
 		if (!this.ctx.ia.temProvedorUtilizavel()) {
 			card.createEl("p", {
@@ -779,14 +664,16 @@ export class CockpitView extends ItemView {
 			seletorModo.addEventListener("change", () => {
 				this.modoIA = seletorModo.value as ModoDesafio;
 			});
-			criarBotao(card, "Iniciar desafio", () => void this.iniciarDesafio(this.modoIA, nota), {
+			criarBotao(card, "Iniciar desafio", () => void this.painel.iniciar(this.modoIA, nota), {
 				variante: "cta",
 				classe: "srpg-btn--bloco",
 				desabilitado: this.ocupado || this.ctx.ia.inFlight || this.ctx.engine.bloqueado,
 			});
 		}
+	}
 
-		// Ponte NotebookLM.
+	/** Ponte NotebookLM. */
+	private pintarNotebook(card: HTMLElement, nota: NotaEstudo): void {
 		if (nota.notebookUrl !== null) {
 			card.createEl("h4", { cls: "srpg-subtitulo", text: "NotebookLM" });
 			if (ehUrlHttp(nota.notebookUrl)) {
@@ -817,15 +704,6 @@ export class CockpitView extends ItemView {
 
 	/* ------------------------------ NotebookLM ------------------------------ */
 
-	private async lerConteudo(caminho: string): Promise<string> {
-		try {
-			return removerFrontMatter(await this.ctx.engine.storage.readFile(caminho));
-		} catch (erro) {
-			console.error("Study RPG: não foi possível ler o conteúdo da nota", erro);
-			return "";
-		}
-	}
-
 	private async abrirCaderno(url: string): Promise<void> {
 		// Persiste o estado ANTES de sair do app para a URL externa (o Android pode encerrar o processo).
 		try {
@@ -837,374 +715,10 @@ export class CockpitView extends ItemView {
 	}
 
 	private async copiarPrompt(nota: NotaEstudo): Promise<void> {
-		const conteudo = await this.lerConteudo(nota.path);
+		const conteudo = await lerConteudoNota(this.ctx, nota.path);
 		const prompt = montarPromptNotebook(nota.topico ?? nota.titulo, nota.materia, conteudo);
 		const ok = await copiarTexto(prompt);
 		new Notice(ok ? "Prompt da nota copiado. Cole no NotebookLM." : "Não foi possível copiar automaticamente.");
 	}
 
-	/* --------------------------- Desafios com IA (§4.3) --------------------- */
-
-	private async iniciarDesafio(modo: ModoDesafio, nota: NotaEstudo): Promise<void> {
-		if (this.desafio || this.ctx.ia.inFlight || this.ocupado) return;
-		const conteudo = await this.lerConteudo(nota.path);
-		const titulo = nota.topico ?? nota.titulo;
-		const desafio: EstadoDesafio = {
-			modo,
-			proficiencia: false,
-			origem: "cockpit",
-			caminho: nota.path,
-			titulo,
-			contexto: { titulo, materia: nota.materia, conteudo },
-			fase: "carregando",
-			provedor: null,
-			questoes: [],
-			indice: 0,
-			escolhas: [],
-			pergunta: null,
-			respostaTexto: "",
-			correcao: null,
-			mensagem: null,
-			detalhes: [],
-			semProvedor: false,
-			sessao: null,
-			registrando: false,
-			registroFalhou: false,
-		};
-		this.desafio = desafio;
-		this.pintarDesafio();
-		if (modo === "feynman") await this.buscarPerguntaFeynman(desafio);
-		else await this.buscarQuestoes(desafio);
-	}
-
-	private aoProgresso(desafio: EstadoDesafio): (nomeProvedor: string) => void {
-		return (nome) => {
-			if (this.desafio !== desafio) return;
-			desafio.provedor = nome;
-			this.pintarDesafio();
-		};
-	}
-
-	private async buscarQuestoes(desafio: EstadoDesafio): Promise<void> {
-		desafio.fase = "carregando";
-		desafio.mensagem = null;
-		desafio.detalhes = [];
-		desafio.provedor = null;
-		this.pintarDesafio();
-		const r = await this.ctx.ia.gerarQuestoes(desafio.modo === "kumon" ? "kumon" : "prova", desafio.contexto, this.aoProgresso(desafio));
-		if (this.desafio !== desafio) return;
-		if (r.ok) {
-			desafio.questoes = r.dados.questoes;
-			desafio.escolhas = r.dados.questoes.map(() => null);
-			desafio.indice = 0;
-			desafio.fase = "pergunta";
-		} else if (r.motivo === "cancelado") {
-			this.aba = desafio.origem;
-			this.desafio = null;
-			new Notice("Desafio cancelado.");
-			await this.renderTudo();
-			return;
-		} else {
-			desafio.fase = "erro";
-			desafio.mensagem = r.mensagem;
-			desafio.detalhes = r.detalhes;
-			desafio.semProvedor = r.motivo === "sem-provedor";
-		}
-		await this.renderCartao();
-	}
-
-	private async buscarPerguntaFeynman(desafio: EstadoDesafio): Promise<void> {
-		desafio.fase = "carregando";
-		desafio.mensagem = null;
-		desafio.detalhes = [];
-		desafio.provedor = null;
-		this.pintarDesafio();
-		// Etapa 1: só gera a pergunta — NÃO gera sessionId nem XP.
-		const r = await this.ctx.ia.gerarPerguntaFeynman(desafio.contexto, this.aoProgresso(desafio));
-		if (this.desafio !== desafio) return;
-		if (r.ok) {
-			desafio.pergunta = r.dados;
-			desafio.fase = "feynman-resposta";
-		} else if (r.motivo === "cancelado") {
-			this.desafio = null;
-			new Notice("Desafio cancelado.");
-		} else {
-			desafio.fase = "erro";
-			desafio.mensagem = r.mensagem;
-			desafio.detalhes = r.detalhes;
-			desafio.semProvedor = r.motivo === "sem-provedor";
-		}
-		await this.renderCartao();
-	}
-
-	private escolherAlternativa(escolha: number): void {
-		const desafio = this.desafio;
-		if (!desafio || desafio.fase !== "pergunta" || desafio.escolhas[desafio.indice] !== null) return;
-		desafio.escolhas[desafio.indice] = escolha;
-		this.pintarDesafio();
-		if (desafio.indice === desafio.questoes.length - 1) void this.registrarSessaoDoDesafio(desafio);
-	}
-
-	private proximaQuestao(): void {
-		const desafio = this.desafio;
-		if (!desafio || desafio.indice >= desafio.questoes.length - 1) return;
-		desafio.indice++;
-		this.pintarDesafio();
-	}
-
-	private async enviarFeynman(): Promise<void> {
-		const desafio = this.desafio;
-		if (!desafio || !desafio.pergunta || desafio.fase !== "feynman-resposta") return;
-		if (desafio.respostaTexto.trim().length < 10) {
-			new Notice("Escreva sua explicação antes de enviar.");
-			return;
-		}
-		desafio.fase = "feynman-avaliando";
-		desafio.mensagem = null;
-		desafio.detalhes = [];
-		desafio.provedor = null;
-		this.pintarDesafio();
-		const r = await this.ctx.ia.avaliarFeynman(
-			desafio.contexto,
-			desafio.pergunta.pergunta,
-			desafio.pergunta.criterios_esperados,
-			desafio.respostaTexto,
-			this.aoProgresso(desafio),
-		);
-		if (this.desafio !== desafio) return;
-		if (r.ok) {
-			desafio.correcao = r.dados;
-			desafio.fase = "resultado";
-			this.pintarDesafio();
-			// A sessão (sessionId, XP e domínio) só é registrada quando a etapa 2 retorna com sucesso.
-			await this.registrarSessaoDoDesafio(desafio);
-			return;
-		}
-		// Falha ou cancelamento: volta ao campo com o TEXTO PRESERVADO para nova tentativa.
-		desafio.fase = "feynman-resposta";
-		desafio.mensagem = r.motivo === "cancelado" ? null : r.mensagem;
-		desafio.detalhes = r.motivo === "cancelado" ? [] : r.detalhes;
-		this.pintarDesafio();
-	}
-
-	private async registrarSessaoDoDesafio(desafio: EstadoDesafio): Promise<void> {
-		if (desafio.registrando || desafio.sessao) return;
-		desafio.registrando = true;
-		desafio.registroFalhou = false;
-		desafio.mensagem = null;
-		if (this.desafio === desafio) this.pintarDesafio();
-		const r = desafio.proficiencia
-			? await this.ctx.engine.concluirProva({
-					notePath: desafio.caminho,
-					acertos: desafio.escolhas.filter((escolha, i) => escolha === desafio.questoes[i].gabarito).length,
-					total: desafio.questoes.length,
-				})
-			: await this.ctx.engine.concluirSessao({
-					notePath: desafio.caminho,
-					tipoSessao: TIPO_DO_MODO[desafio.modo],
-					dificuldade: this.dificuldadeSessao,
-				});
-		desafio.registrando = false;
-		if (r.ok) {
-			new Notice(mensagemSessao(r), 6000);
-			desafio.sessao = r;
-		} else {
-			desafio.registroFalhou = true;
-			desafio.mensagem = r.mensagem;
-		}
-		if (this.desafio === desafio) this.pintarDesafio();
-		this.agendarRender();
-	}
-
-	private cancelarRequisicao(): void {
-		this.ctx.ia.cancelar();
-	}
-
-	private fecharDesafio(): void {
-		if (this.ctx.ia.inFlight) this.ctx.ia.cancelar();
-		if (this.desafio) this.aba = this.desafio.origem;
-		this.desafio = null;
-		void this.renderTudo();
-	}
-
-	/* ---------------------------- Pintura do desafio ------------------------ */
-
-	/** Redesenha o cartão no estado de desafio (síncrono; invalida renders assíncronos pendentes). */
-	private pintarDesafio(): void {
-		const desafio = this.desafio;
-		this.tokenCartao++;
-		const el = this.cartaoEl;
-		el.empty();
-		if (!desafio) return;
-
-		const card = el.createDiv({ cls: "srpg-card srpg-desafio" });
-		const topo = card.createDiv({ cls: "srpg-linha srpg-linha--entre" });
-		const rotuloModo = desafio.proficiencia ? "Prova de Proficiência" : ROTULO_MODO[desafio.modo].split(" · ")[0];
-		topo.createEl("h3", { cls: "srpg-titulo", text: `${rotuloModo} · ${desafio.titulo}` });
-		criarBotao(topo, "Fechar", () => this.fecharDesafio(), { classe: "srpg-btn--pequeno", aria: "Fechar desafio" });
-
-		switch (desafio.fase) {
-			case "carregando":
-			case "feynman-avaliando":
-				this.pintarSpinner(card, desafio);
-				break;
-			case "erro":
-				this.pintarErro(card, desafio);
-				break;
-			case "pergunta":
-				this.pintarQuestao(card, desafio);
-				break;
-			case "feynman-resposta":
-				this.pintarFeynmanResposta(card, desafio);
-				break;
-			case "resultado":
-				this.pintarFeynmanResultado(card, desafio);
-				break;
-		}
-	}
-
-	private pintarSpinner(card: HTMLElement, desafio: EstadoDesafio): void {
-		const caixa = card.createDiv({ cls: "srpg-spinner-caixa", attr: { role: "status", "aria-live": "polite" } });
-		caixa.createDiv({ cls: "srpg-spinner" });
-		const rotulo = desafio.fase === "feynman-avaliando" ? "Avaliando sua explicação" : "Gerando o desafio";
-		caixa.createDiv({
-			cls: "srpg-spinner-texto",
-			text: desafio.provedor ? `${rotulo} · consultando ${desafio.provedor}…` : `${rotulo}…`,
-		});
-		criarBotao(card, "Cancelar", () => this.cancelarRequisicao(), { classe: "srpg-btn--bloco" });
-	}
-
-	/** Lista "Provedor: HTTP 404 — … Resposta da API: … URL: …" de cada hop que falhou (depuração no próprio app). */
-	private pintarDetalhesIA(card: HTMLElement, detalhes: readonly string[]): void {
-		if (detalhes.length === 0) return;
-		const caixa = card.createEl("details", { cls: "srpg-detalhes-ia" });
-		caixa.setAttr("open", "");
-		caixa.createEl("summary", { cls: "srpg-detalhes-ia__resumo", text: "O que cada provedor respondeu" });
-		const lista = caixa.createEl("ul", { cls: "srpg-lista" });
-		for (const detalhe of detalhes) lista.createEl("li", { text: detalhe });
-	}
-
-	private pintarErro(card: HTMLElement, desafio: EstadoDesafio): void {
-		card.createDiv({ cls: "srpg-aviso", text: desafio.mensagem ?? "Não foi possível gerar o desafio." });
-		this.pintarDetalhesIA(card, desafio.detalhes);
-		const acoes = card.createDiv({ cls: "srpg-grade" });
-		if (desafio.semProvedor) {
-			criarBotao(acoes, "Configurar IA", () => this.ctx.abrirConfiguracoes(), { variante: "cta" });
-		} else {
-			criarBotao(
-				acoes,
-				"Tentar novamente",
-				() => void (desafio.modo === "feynman" ? this.buscarPerguntaFeynman(desafio) : this.buscarQuestoes(desafio)),
-				{ variante: "cta" },
-			);
-		}
-		criarBotao(acoes, "Voltar", () => this.fecharDesafio());
-	}
-
-	private pintarQuestao(card: HTMLElement, desafio: EstadoDesafio): void {
-		const total = desafio.questoes.length;
-		const questao = desafio.questoes[desafio.indice];
-		const escolha = desafio.escolhas[desafio.indice];
-		const respondida = escolha !== null;
-
-		card.createDiv({ cls: "srpg-dica", text: `Questão ${desafio.indice + 1} de ${total}` });
-		criarBarra(card, ((desafio.indice + (respondida ? 1 : 0)) / total) * 100, "srpg-barra__fill--xp", "Progresso do desafio");
-		card.createEl("p", { cls: "srpg-pergunta", text: questao.pergunta });
-
-		const opcoes = card.createDiv({ cls: "srpg-opcoes", attr: { role: "group", "aria-label": "Alternativas" } });
-		questao.alternativas.forEach((texto, i) => {
-			const classes = ["srpg-opcao"];
-			if (respondida && i === questao.gabarito) classes.push("srpg-opcao--certa");
-			else if (respondida && i === escolha) classes.push("srpg-opcao--errada");
-			const botao = opcoes.createEl("button", { cls: classes });
-			botao.type = "button";
-			botao.disabled = respondida;
-			botao.createSpan({ cls: "srpg-opcao__letra", text: String.fromCharCode(65 + i) });
-			botao.createSpan({ cls: "srpg-opcao__texto", text: texto });
-			botao.addEventListener("click", () => this.escolherAlternativa(i));
-		});
-
-		if (!respondida) return;
-
-		const acertou = escolha === questao.gabarito;
-		const feedback = card.createDiv({ cls: acertou ? "srpg-feedback srpg-feedback--certa" : "srpg-feedback srpg-feedback--errada" });
-		feedback.createEl("strong", { text: acertou ? "✅ Correto!" : `❌ Incorreto — a resposta certa é ${String.fromCharCode(65 + questao.gabarito)}.` });
-		feedback.createEl("p", { text: questao.justificativa });
-
-		if (desafio.indice < total - 1) {
-			criarBotao(card, "Próxima questão", () => this.proximaQuestao(), { variante: "cta", classe: "srpg-btn--bloco" });
-			return;
-		}
-
-		// Última questão: resultado final e registro da sessão.
-		const acertos = desafio.escolhas.filter((e, i) => e === desafio.questoes[i].gabarito).length;
-		card.createEl("h4", { cls: "srpg-subtitulo", text: `Resultado: ${acertos}/${total} acertos` });
-		if (desafio.proficiencia) {
-			const aprovado = acertos / total >= 0.75;
-			card.createDiv({
-				cls: aprovado ? "srpg-bonus srpg-bonus--ok" : "srpg-aviso",
-				text: aprovado
-					? "✅ Aprovado! O tópico e os pré-requisitos diretos pendentes foram promovidos."
-					: "❌ Reprovado (mínimo de 75%). O tópico continua bloqueado — estude os pré-requisitos e tente de novo quando quiser.",
-			});
-		}
-		this.pintarRegistro(card, desafio);
-	}
-
-	private pintarFeynmanResposta(card: HTMLElement, desafio: EstadoDesafio): void {
-		card.createEl("p", { cls: "srpg-pergunta", text: desafio.pergunta?.pergunta ?? "" });
-		card.createDiv({ cls: "srpg-dica", text: "Explique com suas próprias palavras, como se ensinasse a um colega." });
-		const area = card.createEl("textarea", { cls: "srpg-textarea" });
-		area.setAttr("rows", 8);
-		area.setAttr("placeholder", "Escreva sua explicação aqui…");
-		area.setAttr("aria-label", "Sua explicação");
-		area.value = desafio.respostaTexto; // preservado em memória: nunca se perde numa falha
-		area.addEventListener("input", () => {
-			desafio.respostaTexto = area.value;
-		});
-		if (desafio.mensagem) {
-			card.createDiv({ cls: "srpg-aviso", text: `${desafio.mensagem} Seu texto foi preservado — tente novamente.` });
-			this.pintarDetalhesIA(card, desafio.detalhes);
-		}
-		const acoes = card.createDiv({ cls: "srpg-grade" });
-		criarBotao(acoes, desafio.mensagem ? "Tentar novamente" : "Enviar resposta", () => void this.enviarFeynman(), { variante: "cta" });
-		criarBotao(acoes, "Desistir", () => this.fecharDesafio());
-	}
-
-	private pintarFeynmanResultado(card: HTMLElement, desafio: EstadoDesafio): void {
-		const correcao = desafio.correcao;
-		if (correcao) {
-			card.createEl("h4", { cls: "srpg-subtitulo", text: `Nota: ${formatarNota(correcao.nota)}/10` });
-			if (correcao.acertos.length > 0) {
-				card.createEl("strong", { text: "O que você explicou bem" });
-				const lista = card.createEl("ul", { cls: "srpg-lista" });
-				correcao.acertos.forEach((item) => lista.createEl("li", { text: item }));
-			}
-			if (correcao.lacunas.length > 0) {
-				card.createEl("strong", { text: "Lacunas" });
-				const lista = card.createEl("ul", { cls: "srpg-lista" });
-				correcao.lacunas.forEach((item) => lista.createEl("li", { text: item }));
-			}
-			card.createEl("strong", { text: "Correção" });
-			card.createEl("p", { text: correcao.correcao });
-		}
-		this.pintarRegistro(card, desafio);
-	}
-
-	/** Estado do registro da sessão ao final do desafio (+XP, erro com nova tentativa, ou "registrando…"). */
-	private pintarRegistro(card: HTMLElement, desafio: EstadoDesafio): void {
-		if (desafio.registrando) {
-			card.createDiv({ cls: "srpg-dica", text: "Registrando a sessão…" });
-			return;
-		}
-		if (desafio.sessao) {
-			card.createDiv({ cls: "srpg-bonus srpg-bonus--ok", text: `🎉 Sessão registrada · ${mensagemSessao(desafio.sessao)}` });
-			criarBotao(card, "Concluir", () => this.fecharDesafio(), { variante: "cta", classe: "srpg-btn--bloco" });
-			return;
-		}
-		if (desafio.registroFalhou) {
-			card.createDiv({ cls: "srpg-aviso", text: desafio.mensagem ?? "Não foi possível registrar a sessão." });
-			criarBotao(card, "Tentar registrar novamente", () => void this.registrarSessaoDoDesafio(desafio), { variante: "cta", classe: "srpg-btn--bloco" });
-		}
-	}
 }

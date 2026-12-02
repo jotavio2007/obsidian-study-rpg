@@ -6,6 +6,7 @@
 import { parseDataCivil } from "./dates";
 import { missoesVazias } from "./math";
 import { limparTexto, nomeMateriaValido, normalizarCaminho, normalizarDificuldade } from "./notas";
+import { estruturasKumonFeynmanPadrao, sanitizarEstruturasKumonFeynman } from "./storage-kumon-feynman";
 import {
 	MAX_SESSOES_PROCESSADAS,
 	SCHEMA_VERSION,
@@ -88,6 +89,21 @@ export class ArmazenamentoSerial implements StorageAdapter {
 		return this.saveQueue.executar(() => this.base.saveData(dados));
 	}
 
+	/**
+	 * Commit ATÔMICO de snapshot (DELTA_SPEC §1.2 e §6.1.3). Dentro da `saveQueue` (nenhuma outra gravação intercala):
+	 *  1. `preparar()` monta o objeto COMPLETO a gravar a partir do estado vivo daquele instante;
+	 *  2. grava-o com UMA chamada de `saveData`;
+	 *  3. SOMENTE após a confirmação executa `confirmar()` (que aplica o snapshot em memória).
+	 * Se a gravação falhar, `confirmar` nunca roda: nada parcial é confirmado e o erro é propagado ao chamador.
+	 */
+	salvarTransacional<T>(preparar: () => { dados: unknown; confirmar: () => T }): Promise<T> {
+		return this.saveQueue.executar(async () => {
+			const { dados, confirmar } = preparar();
+			await this.base.saveData(dados);
+			return confirmar();
+		});
+	}
+
 	readFile(caminho: string): Promise<string> {
 		return this.base.readFile(caminho);
 	}
@@ -119,6 +135,10 @@ export class ArmazenamentoSerial implements StorageAdapter {
 	resolverLink(link: string, origem: string): string | null {
 		return this.base.resolverLink ? this.base.resolverLink(link, origem) : null;
 	}
+
+	resolverEmbed(linkpath: string, notaPath: string): string | null {
+		return this.base.resolverEmbed ? this.base.resolverEmbed(linkpath, notaPath) : null;
+	}
 }
 
 /* ------------------------------- Estado padrão ----------------------------- */
@@ -145,9 +165,10 @@ export function provedoresPadrao(): ProvedorIA[] {
 	];
 }
 
-/** Estado inicial (SPEC §2.1), sempre uma cópia nova. */
+/** Estado inicial (SPEC §2.1 + DELTA_SPEC §4: `schemaVersion: 2`, `srpg_motor: "v2"`), sempre uma cópia nova. */
 export function dadosPadrao(): DadosPlugin {
 	return {
+		...estruturasKumonFeynmanPadrao(),
 		schemaVersion: SCHEMA_VERSION,
 		xpGeral: 0,
 		streakDias: 0,
@@ -334,8 +355,12 @@ export function sanitizarDados(bruto: Record<string, unknown>): ResultadoSanitiz
 	const diaFolgaSemana =
 		typeof folgaBruta === "number" && Number.isInteger(folgaBruta) && folgaBruta >= 0 && folgaBruta <= 6 ? folgaBruta : null;
 
+	// Migração não-destrutiva v1 (v1.1.1) → v2: as chaves Kumon-Feynman ausentes recebem o padrão; o resto é preservado.
+	const kumonFeynman = sanitizarEstruturasKumonFeynman(bruto, avisos);
+
 	const dados = {
 		...bruto,
+		...kumonFeynman,
 		schemaVersion: SCHEMA_VERSION,
 		xpGeral: inteiro(bruto.xpGeral, padrao.xpGeral),
 		streakDias: inteiro(bruto.streakDias, padrao.streakDias),
@@ -376,10 +401,11 @@ export interface ResultadoCarga {
 
 /**
  * `loadData()` com recuperação (SPEC §2.3):
- *  - arquivo ausente ⇒ estado padrão (`schemaVersion: 1`);
+ *  - arquivo ausente ⇒ estado padrão (`schemaVersion: 2`);
+ *  - `schemaVersion` 1 (v1.1.1) ou ausente ⇒ migração não-destrutiva para o schema 2 (DELTA_SPEC §4);
  *  - JSON inválido ⇒ copia o conteúdo para `data.json.invalid.<timestamp>` via `StorageAdapter`,
  *    exibe `Notice` e inicia com o padrão;
- *  - `schemaVersion > 1` ⇒ bloqueia mutações e avisa que o plugin está desatualizado;
+ *  - `schemaVersion > 2` ⇒ bloqueia mutações e avisa que o plugin está desatualizado;
  *  - chaves ausentes ⇒ mescla com o padrão preservando as existentes.
  * Falhas de leitura que NÃO são JSON inválido também bloqueiam: nunca sobrescrevemos um
  * `data.json` que simplesmente não conseguimos ler.

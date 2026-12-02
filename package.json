@@ -1,12 +1,12 @@
 {
   "name": "obsidian-study-rpg",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Study RPG & Cockpit de Estudos para o Obsidian: XP, níveis, streak, revisão espaçada, desafios com IA e mapa de pré-requisitos.",
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
-    "test": "node -e \"const fs=require('fs'),esbuild=require('esbuild');fs.rmSync('.test-dist',{recursive:true,force:true});const files=fs.readdirSync('src').filter(f=>f.endsWith('.test.ts')).map(f=>'src/'+f);esbuild.buildSync({entryPoints:files,bundle:true,platform:'node',outdir:'.test-dist'});\" && node --test \".test-dist/*.test.js\""
+    "test": "node -e \"const fs=require('fs'),esbuild=require('esbuild');fs.rmSync('.test-dist',{recursive:true,force:true});const files=fs.readdirSync('src').filter(f=>f.endsWith('.test.ts')).map(f=>'src/'+f);esbuild.buildSync({entryPoints:files,bundle:true,platform:'node',outdir:'.test-dist',alias:{obsidian:'./src/test-obsidian.ts'}});\" && node --test \".test-dist/*.test.js\""
   },
   "keywords": [
     "obsidian",
