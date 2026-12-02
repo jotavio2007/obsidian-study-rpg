@@ -1,0 +1,27 @@
+{
+  "name": "obsidian-study-rpg",
+  "version": "1.0.0",
+  "description": "Study RPG & Cockpit de Estudos para o Obsidian: XP, níveis, streak, revisão espaçada, desafios com IA e mapa de pré-requisitos.",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+    "test": "node -e \"const fs=require('fs'),esbuild=require('esbuild');fs.rmSync('.test-dist',{recursive:true,force:true});const files=fs.readdirSync('src').filter(f=>f.endsWith('.test.ts')).map(f=>'src/'+f);esbuild.buildSync({entryPoints:files,bundle:true,platform:'node',outdir:'.test-dist'});\" && node --test \".test-dist/*.test.js\""
+  },
+  "keywords": [
+    "obsidian",
+    "obsidian-plugin",
+    "study",
+    "rpg",
+    "spaced-repetition"
+  ],
+  "author": "jotavio2007",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "esbuild": "^0.28.2",
+    "obsidian": "^1.14.4",
+    "tslib": "^2.9.1",
+    "typescript": "~5.9.3"
+  }
+}

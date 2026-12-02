@@ -1,0 +1,465 @@
+/**
+ * Persistência: filas de serialização, estado padrão, sanitização e recuperação de `loadData()`
+ * (SPEC §2.1 e §2.3). Módulo puro: fala com o disco apenas através de `StorageAdapter`.
+ */
+
+import { parseDataCivil } from "./dates";
+import { missoesVazias } from "./math";
+import { limparTexto, nomeMateriaValido, normalizarCaminho, normalizarDificuldade } from "./notas";
+import {
+	MAX_SESSOES_PROCESSADAS,
+	SCHEMA_VERSION,
+	type DadosPlugin,
+	type FrontMatter,
+	type MissoesDia,
+	type Notificar,
+	type NotaEsperada,
+	type ProvedorIA,
+	type RegraPasta,
+	type SnapshotGlobal,
+	type StorageAdapter,
+	type TransacaoPendente,
+} from "./types";
+import { descreverErro, ehObjeto } from "./util";
+
+/* ------------------------------ Filas serializadas ------------------------- */
+
+/**
+ * Executa tarefas assíncronas estritamente uma de cada vez, na ordem de chegada.
+ * Uma tarefa que falha rejeita apenas a SUA promessa; a fila segue para a próxima.
+ */
+export class FilaSerial {
+	private cauda: Promise<void> = Promise.resolve();
+
+	executar<T>(tarefa: () => Promise<T>): Promise<T> {
+		const execucao = this.cauda.then(tarefa);
+		this.cauda = execucao.then(
+			() => undefined,
+			() => undefined,
+		);
+		return execucao;
+	}
+}
+
+/** Uma `FilaSerial` por chave (ex.: `file.path`), descartada quando fica ociosa. */
+export class FilasPorChave {
+	private readonly mapa = new Map<string, { fila: FilaSerial; ativos: number }>();
+
+	executar<T>(chave: string, tarefa: () => Promise<T>): Promise<T> {
+		let entrada = this.mapa.get(chave);
+		if (!entrada) {
+			entrada = { fila: new FilaSerial(), ativos: 0 };
+			this.mapa.set(chave, entrada);
+		}
+		const atual = entrada;
+		atual.ativos++;
+		return atual.fila.executar(tarefa).finally(() => {
+			atual.ativos--;
+			if (atual.ativos === 0 && this.mapa.get(chave) === atual) this.mapa.delete(chave);
+		});
+	}
+
+	get tamanho(): number {
+		return this.mapa.size;
+	}
+}
+
+/**
+ * Decora um `StorageAdapter` para garantir (SPEC §2.3):
+ *  - `saveQueue`: toda chamada de `saveData` é serializada;
+ *  - `frontmatterQueues`: `processFrontMatter` (e `writeFile`) serializados por `file.path`.
+ * Todos os módulos do plugin usam este decorador, nunca o adaptador cru.
+ */
+export class ArmazenamentoSerial implements StorageAdapter {
+	readonly saveQueue = new FilaSerial();
+	readonly frontmatterQueues = new FilasPorChave();
+
+	constructor(private readonly base: StorageAdapter) {}
+
+	get caminhoDados(): string {
+		return this.base.caminhoDados;
+	}
+
+	loadData(): Promise<unknown> {
+		return this.base.loadData();
+	}
+
+	saveData(dados: unknown): Promise<void> {
+		return this.saveQueue.executar(() => this.base.saveData(dados));
+	}
+
+	readFile(caminho: string): Promise<string> {
+		return this.base.readFile(caminho);
+	}
+
+	writeFile(caminho: string, conteudo: string): Promise<void> {
+		return this.frontmatterQueues.executar(normalizarCaminho(caminho), () => this.base.writeFile(caminho, conteudo));
+	}
+
+	createFolder(caminho: string): Promise<void> {
+		return this.base.createFolder(caminho);
+	}
+
+	fileExists(caminho: string): Promise<boolean> {
+		return this.base.fileExists(caminho);
+	}
+
+	processFrontMatter(caminho: string, fn: (fm: FrontMatter) => void): Promise<void> {
+		return this.frontmatterQueues.executar(normalizarCaminho(caminho), () => this.base.processFrontMatter(caminho, fn));
+	}
+
+	readFrontMatter(caminho: string): Promise<FrontMatter | null> {
+		return this.base.readFrontMatter(caminho);
+	}
+
+	listStudyNotes(): Promise<string[]> {
+		return this.base.listStudyNotes();
+	}
+}
+
+/* ------------------------------- Estado padrão ----------------------------- */
+
+export function provedoresPadrao(): ProvedorIA[] {
+	const base = { apiKey: "", ativo: false, esgotadoHoje: false, validadoEm: null };
+	return [
+		{
+			id: "gemini",
+			nome: "Google AI Studio (Gemini)",
+			baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
+			modelo: "",
+			...base,
+		},
+		{ id: "groq", nome: "Groq Cloud", baseUrl: "https://api.groq.com/openai/v1", modelo: "", ...base },
+		{ id: "openrouter", nome: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", modelo: "", ...base },
+		{
+			id: "ollama-local",
+			nome: "Ollama (Termux: localhost · PC: IP)",
+			baseUrl: "http://localhost:11434/v1",
+			modelo: "qwen2.5:3b",
+			...base,
+		},
+	];
+}
+
+/** Estado inicial (SPEC §2.1), sempre uma cópia nova. */
+export function dadosPadrao(): DadosPlugin {
+	return {
+		schemaVersion: SCHEMA_VERSION,
+		xpGeral: 0,
+		streakDias: 0,
+		ultimoEstudo: null,
+		escudos: 0,
+		ultimoMarcoEscudoXp: 0,
+		diaFolgaSemana: null,
+		sessoesProcessadas: [],
+		transacoesPendentes: [],
+		missoesDia: missoesVazias(null),
+		regrasPasta: [{ pasta: "Calculo", materia: "calculo", dificuldadePadrao: "media", notebookUrl: "" }],
+		provedoresIA: provedoresPadrao(),
+		dataResetProvedores: null,
+		materias: { calculo: { xp: 0 } },
+	};
+}
+
+/* -------------------------------- Sanitização ------------------------------ */
+
+function inteiro(valor: unknown, padrao: number, minimo = 0, maximo = Number.MAX_SAFE_INTEGER): number {
+	if (typeof valor !== "number" || !Number.isFinite(valor)) return padrao;
+	return Math.min(maximo, Math.max(minimo, Math.trunc(valor)));
+}
+
+function booleano(valor: unknown, padrao: boolean): boolean {
+	return typeof valor === "boolean" ? valor : padrao;
+}
+
+function dataOuNula(valor: unknown): string | null {
+	return typeof valor === "string" && parseDataCivil(valor) ? valor : null;
+}
+
+function sanitizarMissoes(bruto: unknown): MissoesDia {
+	const padrao = missoesVazias(null);
+	if (!ehObjeto(bruto)) return padrao;
+	return {
+		...bruto,
+		data: dataOuNula(bruto.data),
+		resgateConcluido: booleano(bruto.resgateConcluido, false),
+		praticaConcluida: booleano(bruto.praticaConcluida, false),
+		avancoConcluido: booleano(bruto.avancoConcluido, false),
+		bonusReclamado: booleano(bruto.bonusReclamado, false),
+	};
+}
+
+function sanitizarProvedores(bruto: unknown): ProvedorIA[] {
+	if (!Array.isArray(bruto)) return provedoresPadrao();
+	const padroes = new Map(provedoresPadrao().map((p) => [p.id, p]));
+	const vistos = new Set<string>();
+	const saida: ProvedorIA[] = [];
+	bruto.forEach((item, indice) => {
+		if (!ehObjeto(item)) return;
+		let id = limparTexto(item.id) ?? `custom-${indice + 1}`;
+		while (vistos.has(id)) id = `${id}-x`;
+		vistos.add(id);
+		const padrao = padroes.get(id);
+		saida.push({
+			...item,
+			id,
+			nome: limparTexto(item.nome) ?? padrao?.nome ?? id,
+			baseUrl: typeof item.baseUrl === "string" ? item.baseUrl : (padrao?.baseUrl ?? ""),
+			apiKey: typeof item.apiKey === "string" ? item.apiKey : "",
+			modelo: typeof item.modelo === "string" ? item.modelo : (padrao?.modelo ?? ""),
+			ativo: booleano(item.ativo, false),
+			esgotadoHoje: booleano(item.esgotadoHoje, false),
+			validadoEm: typeof item.validadoEm === "string" ? item.validadoEm : null,
+		});
+	});
+	return saida;
+}
+
+function sanitizarRegras(bruto: unknown): RegraPasta[] {
+	if (!Array.isArray(bruto)) return dadosPadrao().regrasPasta;
+	const saida: RegraPasta[] = [];
+	for (const item of bruto) {
+		if (!ehObjeto(item)) continue;
+		const pasta = typeof item.pasta === "string" ? normalizarCaminho(item.pasta) : "";
+		if (pasta === "") continue;
+		saida.push({
+			...item,
+			pasta,
+			materia: typeof item.materia === "string" ? item.materia.trim() : "",
+			dificuldadePadrao: normalizarDificuldade(item.dificuldadePadrao) ?? "media",
+			notebookUrl: typeof item.notebookUrl === "string" ? item.notebookUrl.trim() : "",
+		});
+	}
+	return saida;
+}
+
+function sanitizarMaterias(bruto: unknown): Record<string, { xp: number }> {
+	if (!ehObjeto(bruto)) return dadosPadrao().materias;
+	const saida: Record<string, { xp: number }> = {};
+	for (const [nome, valor] of Object.entries(bruto)) {
+		if (!nomeMateriaValido(nome)) continue;
+		const objeto = ehObjeto(valor) ? valor : {};
+		saida[nome] = { ...objeto, xp: inteiro(objeto.xp, 0) };
+	}
+	return saida;
+}
+
+function sanitizarSnapshot(bruto: unknown): SnapshotGlobal | null {
+	if (!ehObjeto(bruto)) return null;
+	for (const chave of ["xpGeral", "streakDias", "escudos", "ultimoMarcoEscudoXp"] as const) {
+		if (typeof bruto[chave] !== "number" || !Number.isFinite(bruto[chave])) return null;
+	}
+	const snapshot: SnapshotGlobal = {
+		xpGeral: inteiro(bruto.xpGeral, 0),
+		streakDias: inteiro(bruto.streakDias, 0),
+		ultimoEstudo: dataOuNula(bruto.ultimoEstudo),
+		escudos: inteiro(bruto.escudos, 0, 0, 2),
+		ultimoMarcoEscudoXp: inteiro(bruto.ultimoMarcoEscudoXp, 0),
+		missoesDia: sanitizarMissoes(bruto.missoesDia),
+	};
+	if (typeof bruto.materiaXp === "number" && Number.isFinite(bruto.materiaXp)) {
+		snapshot.materiaXp = inteiro(bruto.materiaXp, 0);
+	}
+	return snapshot;
+}
+
+function sanitizarNotasEsperadas(bruto: unknown): NotaEsperada[] | null {
+	if (!Array.isArray(bruto)) return null;
+	const saida: NotaEsperada[] = [];
+	for (const item of bruto) {
+		if (!ehObjeto(item)) return null;
+		const notePath = limparTexto(item.notePath);
+		if (notePath === null || typeof item.expectedNivelDominio !== "number") return null;
+		const revisao = item.expectedUltimaRevisao;
+		if (revisao !== null && dataOuNula(revisao) === null) return null;
+		saida.push({
+			notePath,
+			expectedNivelDominio: inteiro(item.expectedNivelDominio, 0, 0, 5),
+			expectedUltimaRevisao: revisao === null ? null : (revisao as string),
+		});
+	}
+	return saida;
+}
+
+/** Valida uma transação pendente lida do disco; `null` se estiver malformada (não pode ser reconciliada). */
+export function sanitizarTransacao(bruto: unknown): TransacaoPendente | null {
+	if (!ehObjeto(bruto)) return null;
+	const sessionId = limparTexto(bruto.sessionId);
+	const materia = limparTexto(bruto.materia);
+	const snapshotGlobal = sanitizarSnapshot(bruto.snapshotGlobal);
+	const notasEsperadas = sanitizarNotasEsperadas(bruto.notasEsperadas);
+	if (sessionId === null || materia === null || !snapshotGlobal || !notasEsperadas) return null;
+	return {
+		sessionId,
+		tipo: bruto.tipo === "prova" ? "prova" : "sessao",
+		materia,
+		snapshotGlobal,
+		notasEsperadas,
+		timestamp: typeof bruto.timestamp === "number" && Number.isFinite(bruto.timestamp) ? bruto.timestamp : 0,
+	};
+}
+
+export interface ResultadoSanitizacao {
+	dados: DadosPlugin;
+	avisos: string[];
+}
+
+/**
+ * Mescla o conteúdo lido com o estado padrão: chaves ausentes recebem o padrão; chaves existentes
+ * (inclusive as desconhecidas, para compatibilidade futura) são preservadas; valores com tipo
+ * inválido são corrigidos para nunca propagar `NaN`/`undefined` para o motor.
+ */
+export function sanitizarDados(bruto: Record<string, unknown>): ResultadoSanitizacao {
+	const padrao = dadosPadrao();
+	const avisos: string[] = [];
+
+	const pendentesBrutos = Array.isArray(bruto.transacoesPendentes) ? bruto.transacoesPendentes : [];
+	const transacoesPendentes: TransacaoPendente[] = [];
+	for (const item of pendentesBrutos) {
+		const tx = sanitizarTransacao(item);
+		if (tx) transacoesPendentes.push(tx);
+		else avisos.push("Uma transação pendente malformada foi descartada.");
+	}
+
+	const sessoes = Array.isArray(bruto.sessoesProcessadas)
+		? bruto.sessoesProcessadas.filter((s): s is string => typeof s === "string" && s !== "")
+		: [];
+
+	// Dia de folga fora de 0..6 é inválido ⇒ null (nunca "clampar" para um dia de folga inexistente).
+	const folgaBruta = bruto.diaFolgaSemana;
+	const diaFolgaSemana =
+		typeof folgaBruta === "number" && Number.isInteger(folgaBruta) && folgaBruta >= 0 && folgaBruta <= 6 ? folgaBruta : null;
+
+	const dados = {
+		...bruto,
+		schemaVersion: SCHEMA_VERSION,
+		xpGeral: inteiro(bruto.xpGeral, padrao.xpGeral),
+		streakDias: inteiro(bruto.streakDias, padrao.streakDias),
+		ultimoEstudo: dataOuNula(bruto.ultimoEstudo),
+		escudos: inteiro(bruto.escudos, padrao.escudos, 0, 2),
+		ultimoMarcoEscudoXp: inteiro(bruto.ultimoMarcoEscudoXp, padrao.ultimoMarcoEscudoXp),
+		diaFolgaSemana,
+		sessoesProcessadas: sessoes.slice(-MAX_SESSOES_PROCESSADAS),
+		transacoesPendentes,
+		missoesDia: sanitizarMissoes(bruto.missoesDia),
+		regrasPasta: sanitizarRegras(bruto.regrasPasta),
+		provedoresIA: sanitizarProvedores(bruto.provedoresIA),
+		dataResetProvedores: dataOuNula(bruto.dataResetProvedores),
+		materias: sanitizarMaterias(bruto.materias),
+	} as DadosPlugin;
+
+	return { dados, avisos };
+}
+
+/* ---------------------------- Carga com recuperação ------------------------ */
+
+export interface OpcoesCarga {
+	notify: Notificar;
+	agora?: () => Date;
+}
+
+export type MotivoBloqueio = "schema-futuro" | "leitura";
+
+export interface ResultadoCarga {
+	dados: DadosPlugin;
+	/** `true` ⇒ o motor NÃO deve mutar nem gravar nada (protege dados de versões mais novas / ilegíveis). */
+	bloqueado: boolean;
+	motivoBloqueio: MotivoBloqueio | null;
+	origem: "padrao" | "arquivo" | "recuperado";
+	backup: string | null;
+	avisos: string[];
+}
+
+/**
+ * `loadData()` com recuperação (SPEC §2.3):
+ *  - arquivo ausente ⇒ estado padrão (`schemaVersion: 1`);
+ *  - JSON inválido ⇒ copia o conteúdo para `data.json.invalid.<timestamp>` via `StorageAdapter`,
+ *    exibe `Notice` e inicia com o padrão;
+ *  - `schemaVersion > 1` ⇒ bloqueia mutações e avisa que o plugin está desatualizado;
+ *  - chaves ausentes ⇒ mescla com o padrão preservando as existentes.
+ * Falhas de leitura que NÃO são JSON inválido também bloqueiam: nunca sobrescrevemos um
+ * `data.json` que simplesmente não conseguimos ler.
+ */
+export async function carregarDados(storage: StorageAdapter, opcoes: OpcoesCarga): Promise<ResultadoCarga> {
+	const agora = opcoes.agora ?? (() => new Date());
+	let bruto: unknown;
+
+	try {
+		bruto = await storage.loadData();
+	} catch (erro) {
+		if (!(erro instanceof SyntaxError)) {
+			opcoes.notify(
+				`Study RPG: não foi possível ler o data.json (${descreverErro(erro)}). ` +
+					"Para proteger seus dados, o plugin ficará somente leitura nesta sessão.",
+			);
+			return {
+				dados: dadosPadrao(),
+				bloqueado: true,
+				motivoBloqueio: "leitura",
+				origem: "padrao",
+				backup: null,
+				avisos: [descreverErro(erro)],
+			};
+		}
+		return recuperarCorrompido(storage, opcoes, agora, descreverErro(erro));
+	}
+
+	if (bruto === null || bruto === undefined) {
+		return { dados: dadosPadrao(), bloqueado: false, motivoBloqueio: null, origem: "padrao", backup: null, avisos: [] };
+	}
+
+	if (!ehObjeto(bruto)) {
+		return recuperarCorrompido(storage, opcoes, agora, "o conteúdo não é um objeto JSON");
+	}
+
+	if (typeof bruto.schemaVersion === "number" && bruto.schemaVersion > SCHEMA_VERSION) {
+		opcoes.notify(
+			`Study RPG: o data.json usa o schema v${bruto.schemaVersion}, mais novo que o suportado (v${SCHEMA_VERSION}). ` +
+				"O plugin está desatualizado: atualize-o. Alterações estão bloqueadas para não corromper seus dados.",
+		);
+		const { dados, avisos } = sanitizarDados(bruto);
+		dados.schemaVersion = bruto.schemaVersion;
+		return { dados, bloqueado: true, motivoBloqueio: "schema-futuro", origem: "arquivo", backup: null, avisos };
+	}
+
+	const { dados, avisos } = sanitizarDados(bruto);
+	return { dados, bloqueado: false, motivoBloqueio: null, origem: "arquivo", backup: null, avisos };
+}
+
+async function recuperarCorrompido(
+	storage: StorageAdapter,
+	opcoes: OpcoesCarga,
+	agora: () => Date,
+	motivo: string,
+): Promise<ResultadoCarga> {
+	const destino = `${storage.caminhoDados}.invalid.${agora().getTime()}`;
+	let conteudo = "";
+	try {
+		conteudo = await storage.readFile(storage.caminhoDados);
+		await storage.writeFile(destino, conteudo);
+	} catch (erro) {
+		opcoes.notify(
+			`Study RPG: data.json inválido e a cópia de segurança falhou (${descreverErro(erro)}). ` +
+				"O plugin ficará somente leitura para não destruir o arquivo original.",
+		);
+		return {
+			dados: dadosPadrao(),
+			bloqueado: true,
+			motivoBloqueio: "leitura",
+			origem: "padrao",
+			backup: null,
+			avisos: [motivo],
+		};
+	}
+	opcoes.notify(
+		`Study RPG: o data.json estava inválido (${motivo}). Uma cópia foi salva em "${destino}" e o plugin iniciou com dados padrão.`,
+	);
+	return {
+		dados: dadosPadrao(),
+		bloqueado: false,
+		motivoBloqueio: null,
+		origem: "recuperado",
+		backup: destino,
+		avisos: [motivo],
+	};
+}

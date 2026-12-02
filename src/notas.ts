@@ -1,0 +1,282 @@
+/**
+ * Metadados de nota: precedências, normalização e regras de pasta não-destrutivas
+ * (SPEC §0 "Precedência de Metadados", §2.2 e §4.2). Módulo puro.
+ */
+
+import { normalizarDataFrontmatter } from "./dates";
+import { calcularHp, clampNivelDominio } from "./math";
+import type { Dificuldade, FrontMatter, RegraPasta } from "./types";
+
+export const DIFICULDADES: readonly Dificuldade[] = ["facil", "media", "dificil"];
+
+export const ROTULO_DIFICULDADE: Readonly<Record<Dificuldade, string>> = {
+	facil: "Fácil",
+	media: "Média",
+	dificil: "Difícil",
+};
+
+/** Nomes que nunca podem ser chave de `materias` (evita `__proto__` e afins). */
+const NOMES_RESERVADOS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function semAcentos(texto: string): string {
+	return texto.normalize("NFD").replace(/[̀-ͯ]/g, "");
+}
+
+/** Chave de comparação tolerante: minúsculas, sem acentos, espaços colapsados. */
+export function chaveComparacao(texto: string): string {
+	return semAcentos(texto).toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/** Valor "vazio" no sentido do SPEC §4.2: `undefined`, `null` ou string vazia (aqui, também só-espaços). */
+export function valorVazio(valor: unknown): boolean {
+	return valor === undefined || valor === null || (typeof valor === "string" && valor.trim() === "");
+}
+
+export function limparTexto(valor: unknown): string | null {
+	if (typeof valor !== "string") return null;
+	const t = valor.trim();
+	return t === "" ? null : t;
+}
+
+/** `"facil" | "media" | "dificil"` aceitando caixa/acentos (`Média`, `DIFÍCIL`); `null` se inválido. */
+export function normalizarDificuldade(valor: unknown): Dificuldade | null {
+	if (typeof valor !== "string") return null;
+	const v = chaveComparacao(valor);
+	return (DIFICULDADES as readonly string[]).includes(v) ? (v as Dificuldade) : null;
+}
+
+/** Remove barras duplicadas/iniciais/finais e segmentos `.`; converte `\` em `/`. */
+export function normalizarCaminho(caminho: string): string {
+	return caminho
+		.replace(/\\/g, "/")
+		.split("/")
+		.map((s) => s.trim())
+		.filter((s) => s !== "" && s !== ".")
+		.join("/");
+}
+
+export function contemTraversal(caminho: string): boolean {
+	return caminho
+		.replace(/\\/g, "/")
+		.split("/")
+		.some((s) => s.trim() === "..");
+}
+
+export function nomeBase(caminho: string): string {
+	const ultimo = normalizarCaminho(caminho).split("/").pop() ?? "";
+	return ultimo.replace(/\.md$/i, "");
+}
+
+export function pastaDe(caminho: string): string {
+	const partes = normalizarCaminho(caminho).split("/");
+	partes.pop();
+	return partes.join("/");
+}
+
+export function nomeMateriaValido(nome: unknown): nome is string {
+	const t = limparTexto(nome);
+	return t !== null && !NOMES_RESERVADOS.has(t);
+}
+
+/** Reaproveita a chave de uma matéria existente que coincida (sem caixa/acentos); senão usa o texto digitado. */
+export function resolverNomeMateria(digitado: string, existentes: readonly string[]): string {
+	const limpo = digitado.replace(/\s+/g, " ").trim();
+	const alvo = chaveComparacao(limpo);
+	const igual = existentes.find((e) => chaveComparacao(e) === alvo);
+	return igual ?? limpo;
+}
+
+export function rotuloMateria(nome: string): string {
+	return nome.length === 0 ? nome : nome.charAt(0).toUpperCase() + nome.slice(1);
+}
+
+/** Só aceita URLs http(s) para abrir/copiar (bloqueia `javascript:`, `file:` etc.). */
+export function ehUrlHttp(url: unknown): url is string {
+	return typeof url === "string" && /^https?:\/\/\S+$/i.test(url.trim());
+}
+
+/** Caminhos de pré-requisitos: aceita `Pasta/Nota.md`, `Pasta/Nota` e `[[Pasta/Nota|alias]]`; devolve `Pasta/Nota.md`. */
+export function normalizarPrerequisitos(valor: unknown): string[] {
+	const bruto = Array.isArray(valor) ? valor : typeof valor === "string" ? [valor] : [];
+	const vistos = new Set<string>();
+	const saida: string[] = [];
+	for (const item of bruto) {
+		if (typeof item !== "string") continue;
+		let t = item.trim();
+		const wiki = /^\[\[(.*)\]\]$/.exec(t);
+		if (wiki) t = wiki[1];
+		t = t.split("|")[0].split("#")[0];
+		t = normalizarCaminho(t);
+		if (t === "") continue;
+		if (!/\.md$/i.test(t)) t = `${t}.md`;
+		if (!vistos.has(t)) {
+			vistos.add(t);
+			saida.push(t);
+		}
+	}
+	return saida;
+}
+
+/* ------------------------------ Regras por pasta --------------------------- */
+
+/** Regra mais específica (pasta mais longa) cuja pasta contém a nota; `null` se nenhuma. */
+export function regraDaPasta(caminhoNota: string, regras: readonly RegraPasta[]): RegraPasta | null {
+	const nota = normalizarCaminho(caminhoNota);
+	let melhor: RegraPasta | null = null;
+	let melhorTamanho = -1;
+	for (const regra of regras) {
+		const pasta = normalizarCaminho(regra.pasta);
+		if (pasta === "" || contemTraversal(regra.pasta)) continue;
+		if (nota.startsWith(`${pasta}/`) && pasta.length > melhorTamanho) {
+			melhor = regra;
+			melhorTamanho = pasta.length;
+		}
+	}
+	return melhor;
+}
+
+/**
+ * Chaves que a regra de pasta preencheria agora (SPEC §4.2 – NÃO-destrutivo): somente as ausentes,
+ * `null` ou vazias. Nunca sobrescreve o que o usuário configurou. Vazio ⇒ nada a fazer.
+ *  - `materia` ← regra.materia · `dificuldade` ← regra.dificuldadePadrao
+ *  - `notebook_url` ← regra.notebookUrl (apenas se a regra tiver URL) · `ultima_revisao` ← hoje
+ */
+export function camposFaltantesPorRegra(fm: FrontMatter, regra: RegraPasta, hoje: string): Record<string, string> {
+	const faltantes: Record<string, string> = {};
+	if (valorVazio(fm.materia) && nomeMateriaValido(regra.materia)) faltantes.materia = regra.materia.trim();
+	if (valorVazio(fm.dificuldade)) {
+		faltantes.dificuldade = normalizarDificuldade(regra.dificuldadePadrao) ?? "media";
+	}
+	if (valorVazio(fm.notebook_url) && limparTexto(regra.notebookUrl) !== null) {
+		faltantes.notebook_url = (regra.notebookUrl as string).trim();
+	}
+	if (valorVazio(fm.ultima_revisao)) faltantes.ultima_revisao = hoje;
+	return faltantes;
+}
+
+/* ------------------------------ Resolução da nota -------------------------- */
+
+export interface NotaEstudo {
+	path: string;
+	titulo: string;
+	materia: string | null;
+	origemMateria: "frontmatter" | "pasta" | null;
+	topico: string | null;
+	dificuldade: Dificuldade;
+	origemDificuldade: "sessao" | "frontmatter" | "pasta" | "padrao";
+	nivelDominio: number;
+	ultimaRevisao: string | null;
+	ultimaAvaliacaoDecaimento: string | null;
+	ultimaSessaoId: string | null;
+	prerequisitos: string[];
+	notebookUrl: string | null;
+	hp: number;
+	/** Avisos de correção automática (ex.: `dificuldade` inválida ⇒ "media"). */
+	avisos: string[];
+}
+
+export function resolverMateria(
+	fm: FrontMatter,
+	regra: RegraPasta | null,
+): { materia: string | null; origem: "frontmatter" | "pasta" | null } {
+	const doFrontmatter = limparTexto(fm.materia);
+	if (doFrontmatter !== null && nomeMateriaValido(doFrontmatter)) {
+		return { materia: doFrontmatter, origem: "frontmatter" };
+	}
+	const daRegra = regra ? limparTexto(regra.materia) : null;
+	if (daRegra !== null && nomeMateriaValido(daRegra)) return { materia: daRegra, origem: "pasta" };
+	return { materia: null, origem: null };
+}
+
+/** Dificuldade: sessão > frontmatter > pasta > "media" (valor inválido no frontmatter ⇒ "media" + aviso). */
+export function resolverDificuldade(
+	fm: FrontMatter,
+	regra: RegraPasta | null,
+	sessao: Dificuldade | null | undefined,
+	avisos: string[],
+): { dificuldade: Dificuldade; origem: NotaEstudo["origemDificuldade"] } {
+	if (sessao && normalizarDificuldade(sessao)) return { dificuldade: sessao, origem: "sessao" };
+	if (!valorVazio(fm.dificuldade)) {
+		const valida = normalizarDificuldade(fm.dificuldade);
+		if (valida) return { dificuldade: valida, origem: "frontmatter" };
+		avisos.push(`dificuldade inválida ("${String(fm.dificuldade)}"): usando "media".`);
+		return { dificuldade: "media", origem: "frontmatter" };
+	}
+	const daRegra = regra ? normalizarDificuldade(regra.dificuldadePadrao) : null;
+	if (daRegra) return { dificuldade: daRegra, origem: "pasta" };
+	return { dificuldade: "media", origem: "padrao" };
+}
+
+/** Notebook: frontmatter > pasta > nenhum. */
+export function resolverNotebook(fm: FrontMatter, regra: RegraPasta | null): string | null {
+	const doFrontmatter = limparTexto(fm.notebook_url);
+	if (doFrontmatter !== null) return doFrontmatter;
+	return regra ? limparTexto(regra.notebookUrl) : null;
+}
+
+export function resolverNota(
+	caminho: string,
+	fm: FrontMatter,
+	regras: readonly RegraPasta[],
+	hoje: string,
+	dificuldadeSessao?: Dificuldade | null,
+): NotaEstudo {
+	const avisos: string[] = [];
+	const regra = regraDaPasta(caminho, regras);
+	const { materia, origem: origemMateria } = resolverMateria(fm, regra);
+	const { dificuldade, origem: origemDificuldade } = resolverDificuldade(fm, regra, dificuldadeSessao, avisos);
+
+	const nivelDominio = clampNivelDominio(fm.nivel_dominio);
+	if (!valorVazio(fm.nivel_dominio) && Number(fm.nivel_dominio) !== nivelDominio) {
+		avisos.push(`nivel_dominio fora da faixa 0–5 ("${String(fm.nivel_dominio)}"): ajustado para ${nivelDominio}.`);
+	}
+
+	const ultimaRevisao = normalizarDataFrontmatter(fm.ultima_revisao);
+	return {
+		path: normalizarCaminho(caminho),
+		titulo: nomeBase(caminho),
+		materia,
+		origemMateria,
+		topico: limparTexto(fm.topico),
+		dificuldade,
+		origemDificuldade,
+		nivelDominio,
+		ultimaRevisao,
+		ultimaAvaliacaoDecaimento: normalizarDataFrontmatter(fm.ultima_avaliacao_decaimento),
+		ultimaSessaoId: limparTexto(fm.ultima_sessao_id),
+		prerequisitos: normalizarPrerequisitos(fm.prerequisitos),
+		notebookUrl: resolverNotebook(fm, regra),
+		hp: calcularHp(hoje, ultimaRevisao, nivelDominio),
+		avisos,
+	};
+}
+
+/* --------------------------------- Prompts --------------------------------- */
+
+const MAX_CONTEUDO_PROMPT = 12_000;
+
+export function truncarConteudo(texto: string, limite: number = MAX_CONTEUDO_PROMPT): string {
+	return texto.length <= limite ? texto : `${texto.slice(0, limite)}\n[…conteúdo truncado…]`;
+}
+
+/** Prompt estruturado para colar no NotebookLM (SPEC §4.2 – "Copiar Prompt da Nota"). */
+export function montarPromptNotebook(titulo: string, materia: string | null, conteudo: string): string {
+	const linhas = [
+		"Você é meu tutor. Use APENAS as fontes deste caderno para me ajudar a estudar o tópico abaixo.",
+		"",
+		`Matéria: ${materia ?? "(não informada)"}`,
+		`Tópico (título da nota): ${titulo}`,
+		"",
+		"O que eu preciso:",
+		"1. Um resumo em até 8 linhas do que as fontes dizem sobre este tópico.",
+		"2. 5 questões de múltipla escolha (4 alternativas, com gabarito e justificativa).",
+		"3. 1 pergunta aberta para eu explicar com minhas palavras (técnica de Feynman).",
+		"4. Os pontos em que minhas anotações abaixo estão incompletas ou imprecisas.",
+		"",
+		"Minhas anotações sobre o tópico:",
+		"<<<INICIO_DA_NOTA>>>",
+		truncarConteudo(conteudo.trim()),
+		"<<<FIM_DA_NOTA>>>",
+	];
+	return linhas.join("\n");
+}
