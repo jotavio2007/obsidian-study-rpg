@@ -52,10 +52,16 @@ describe("mensagemSessao — toast com +X XP", () => {
 		);
 		assert.equal(texto, "+94 XP · 🎉 Nível 2! · Domínio 1→2 · Missão: Prática, Avanço ✅ · 🛡️ +1");
 	});
-	it("prova aprovada mostra o bônus de promoção e as notas promovidas", () => {
-		const texto = mensagemSessao(sessao({ xpTotal: 288, xpGanho: 188, bonusPromocao: 100, notasPromovidas: ["a.md", "b.md", "c.md"] }));
-		assert.match(texto, /^\+288 XP \(inclui \+100 de promoção\)/);
+	it("prova aprovada mostra o resultado, o bônus de promoção e as notas promovidas", () => {
+		const texto = mensagemSessao(
+			sessao({ xpTotal: 288, xpGanho: 188, bonusPromocao: 100, notasPromovidas: ["a.md", "b.md", "c.md"], prova: { aprovado: true, acertos: 3, total: 4 } }),
+		);
+		assert.match(texto, /^✅ Aprovado 3\/4 · \+288 XP \(inclui \+100 de promoção\)/);
 		assert.match(texto, /3 notas promovidas/);
+	});
+	it("prova reprovada mostra o resultado e só o XP de consolação", () => {
+		const texto = mensagemSessao(sessao({ xpTotal: 94, xpGanho: 94, prova: { aprovado: false, acertos: 2, total: 4 } }));
+		assert.equal(texto, "❌ Reprovado 2/4 · +94 XP");
 	});
 });
 

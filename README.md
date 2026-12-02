@@ -13,7 +13,7 @@ streak com escudos e dia de folga, revisão espaçada com "HP" por nota, missõe
 Cada push na `main` que mude a versão do `manifest.json` publica uma *release* com `main.js`, `manifest.json` e
 `styles.css` (veja [Release](#release)).
 
-## O que o plugin faz (v1.0.0)
+## O que o plugin faz (v1.1.0)
 
 - **Cockpit** (ícone de troféu / comando *Abrir cockpit de estudos*): nível geral, barra de XP, streak, escudos,
   dia de folga, cartão da nota ativa, Missões Diárias e Fila de Revisão (menor HP primeiro).
@@ -23,6 +23,14 @@ Cada push na `main` que mude a versão do `manifest.json` publica uma *release* 
   **cascata de provedores** compatíveis com a API da OpenAI (Gemini, Groq, OpenRouter, Ollama e outros que você adicionar).
 - **Ponte NotebookLM**: *Abrir Caderno* e *Copiar Prompt da Nota*.
 - **Decaimento por abandono** e **revisão espaçada** idempotentes.
+- **Gerador de trilha por lista** (*Gerar trilha por lista*, ou pela aba **Mapa**): cole os tópicos (1 por linha) e o plugin
+  cria uma nota por tópico, cada uma com a anterior como pré-requisito. Notas que já existem são reaproveitadas (só o
+  campo `prerequisitos` muda), títulos que não geram um nome de arquivo válido são ignorados e a pasta é criada se preciso.
+- **Aba Mapa**: tópicos agrupados em **Bloqueado** (algum pré-requisito abaixo do nível 2), **Disponível** e **Dominado**.
+  Pré-requisitos apagados ou movidos aparecem com o selo **⚠ Ausente** (contam como nível 0) e podem ser removidos com um toque.
+- **Prova de Proficiência**: 4 questões geradas a partir do texto da própria nota (mínimo de 200 caracteres úteis).
+  Com **≥ 75%** o tópico e os pré-requisitos *diretos* pendentes sobem para o nível 2 (promoção não-recursiva) e rende
+  XP de simulado + bônus de promoção (até 100); abaixo disso rende XP de consolação e o tópico segue bloqueado.
 
 As chaves de API ficam no `data.json` do plugin, dentro do seu vault (ele é ignorado pelo Git deste repositório).
 
@@ -44,8 +52,9 @@ npm run build      # type-check + bundle de produção (gera main.js)
 | `src/dates.ts` | Datas civis estritas `YYYY-MM-DD` (ano `1000..9999`, sem `NaN`, sem `new Date("YYYY-MM-DD")`) |
 | `src/math.ts` | XP, curva de níveis, HP, decaimento, streak, escudos, missões (funções puras) |
 | `src/notas.ts`, `src/frontmatter.ts` | Precedência de metadados, regras de pasta, utilitários de frontmatter |
+| `src/trilha.ts`, `src/mapa.ts` | Gerador de trilha por lista (`slugify`, reutilização de notas) e classificação do Mapa de pré-requisitos |
 | `src/storage.ts` | Filas (`saveQueue`, `frontmatterQueues`), estado padrão, sanitização e recuperação de `loadData()` |
-| `src/engine.ts` | `transactionQueue`, transação em 2 fases, reconciliação, decaimento, bônus de missões |
+| `src/engine.ts` | `transactionQueue`, transação em 2 fases, reconciliação, decaimento, bônus de missões, Prova de Proficiência |
 | `src/ai.ts` | Cascata de IA: reset diário persistido, timeout, `requestEpoch`, parse JSON, schemas |
 | `src/view.ts`, `src/modal.ts`, `src/settings.ts`, `styles.css` | Interface mobile-first (alvos ≥ 44px, `safe-area`) |
 

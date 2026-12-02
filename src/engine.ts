@@ -13,22 +13,30 @@
  */
 
 import { diaCivilHoje, normalizarDataFrontmatter } from "./dates";
+import { contarCaracteresUteis, removerFrontMatter } from "./frontmatter";
 import {
 	BONUS_MISSOES_XP,
+	NIVEL_DOMINADO,
 	NIVEL_DOMINIO_MAXIMO,
 	XP_BASE,
+	XP_BASE_PROVA_REPROVADA,
 	aplicarMarcosEscudo,
+	aprovadoNaProva,
 	avaliarDecaimento,
+	bonusPromocao,
+	clampNivelDominio,
 	planejarGlobal,
 	resetarMissoesSeNecessario,
 	todasMissoesConcluidas,
 	type NomeMissao,
 	type PlanoGlobal,
 } from "./math";
+import { caminhosExternos, montarMapa, removerPrerequisitoDaLista, type Mapa, type ResolucaoExterna } from "./mapa";
 import {
 	camposFaltantesPorRegra,
 	ehUrlHttp,
 	nomeMateriaValido,
+	normalizarCaminho,
 	regraDaPasta,
 	resolverNomeMateria,
 	resolverNota,
@@ -36,6 +44,7 @@ import {
 	type NotaEstudo,
 } from "./notas";
 import { ArmazenamentoSerial, FilaSerial, carregarDados, dadosPadrao, type ResultadoCarga } from "./storage";
+import { gerarTrilha as gerarTrilhaPura, trilhaAbortada, type EntradaTrilha, type ResultadoTrilha } from "./trilha";
 import { descreverErro, temPropriedade } from "./util";
 import {
 	MAX_SESSOES_PROCESSADAS,
@@ -88,6 +97,17 @@ export interface EntradaSessao {
 	dificuldade?: Dificuldade | null;
 }
 
+/** Mínimo de caracteres úteis (sem o frontmatter, espaços colapsados) para a Prova de Proficiência (SPEC §4.4). */
+export const MIN_CARACTERES_PROVA = 200;
+export const MSG_CONTEUDO_INSUFICIENTE = "Adicione conteúdo à nota antes de desafiá-la";
+
+export interface EntradaProva {
+	notePath: string;
+	acertos: number;
+	total: number;
+	dificuldade?: Dificuldade | null;
+}
+
 export interface SessaoConcluida {
 	ok: true;
 	sessionId: string;
@@ -105,6 +125,8 @@ export interface SessaoConcluida {
 	missoesNovas: NomeMissao[];
 	/** Notas elevadas pela transação (apenas Prova de Proficiência aprovada). */
 	notasPromovidas: string[];
+	/** Presente nas Provas de Proficiência. */
+	prova?: { aprovado: boolean; acertos: number; total: number };
 	/** Presente quando o commit foi aplicado em memória mas o último `saveData` falhou (será refeito). */
 	avisoPersistencia?: string;
 }
@@ -358,6 +380,17 @@ export class MotorEstudo {
 		});
 	}
 
+	/** Prova de Proficiência: promoção não-recursiva + XP, na mesma transação em 2 fases das sessões. */
+	concluirProva(entrada: EntradaProva): Promise<ResultadoSessao> {
+		return this.transactionQueue.executar(async () => {
+			try {
+				return await this.executarProva(entrada);
+			} catch (erro) {
+				return this.falhaInesperada(erro);
+			}
+		});
+	}
+
 	/** Resgate do bônus das Missões Diárias (+50 XP, somente em `xpGeral`, uma vez por dia). */
 	resgatarBonusMissoes(): Promise<ResultadoBonus> {
 		return this.transactionQueue.executar(async () => {
@@ -563,6 +596,7 @@ export class MotorEstudo {
 		nivelAntes: number,
 		nivelDepois: number,
 		notasPromovidas: string[],
+		prova?: { aprovado: boolean; acertos: number; total: number },
 	): SessaoConcluida {
 		const resultado: SessaoConcluida = {
 			ok: true,
@@ -581,6 +615,7 @@ export class MotorEstudo {
 			missoesNovas: plano.missoesNovas,
 			notasPromovidas,
 		};
+		if (prova !== undefined) resultado.prova = prova;
 		if (exec.avisoPersistencia !== undefined) resultado.avisoPersistencia = exec.avisoPersistencia;
 		return resultado;
 	}
@@ -642,6 +677,83 @@ export class MotorEstudo {
 		}
 		this.emitirMudanca();
 		return avisoPersistencia === undefined ? { ok: true, sessionId } : { ok: true, sessionId, avisoPersistencia };
+	}
+
+	/* ------------------- Prova de Proficiência (SPEC §4.4) ------------------ */
+
+	/**
+	 * Aprovado (>= 75%): o tópico alvo vai para `max(2, nível)` e APENAS os pré-requisitos diretos existentes com
+	 * nível < 2 vão para 2 (promoção não-recursiva), todos com `ultima_revisao = hoje`. XP = `simulado (150)` com
+	 * multiplicadores + `min(100, 25 × topicosPromovidos)`.
+	 * Reprovado: XP de consolação (`75`), sem bônus; `notasEsperadas` mantém nível e revisão inalterados.
+	 * O XP (e o bônus) vão para `xpGeral` e SOMENTE para a matéria da nota alvo.
+	 */
+	private async executarProva(entrada: EntradaProva): Promise<ResultadoSessao> {
+		const { acertos, total } = entrada;
+		if (!Number.isInteger(acertos) || !Number.isInteger(total) || total <= 0 || acertos < 0 || acertos > total) {
+			return this.falha("invalido", "Resultado da prova inválido.");
+		}
+		const prep = await this.preparar(entrada.notePath, entrada.dificuldade);
+		if (!prep.ok) return prep;
+		const { nota, materia, hoje } = prep;
+		const aprovado = aprovadoNaProva(acertos, total);
+
+		// Pré-requisitos DIRETOS pendentes que existem (nada além deles é tocado).
+		const promovidos: string[] = [];
+		if (aprovado) {
+			for (const caminho of nota.prerequisitos) {
+				if (caminho === nota.path) continue;
+				if ((await this.storage.fileExists(caminho)) === false) continue; // ausente: não é promovido
+				const fm = await this.storage.readFrontMatter(caminho);
+				if (fm !== null && clampNivelDominio(fm.nivel_dominio) < NIVEL_DOMINADO) promovidos.push(caminho);
+			}
+		}
+		const alvoPromovido = aprovado && nota.nivelDominio < NIVEL_DOMINADO;
+		const topicosPromovidos = (alvoPromovido ? 1 : 0) + promovidos.length;
+
+		const plano = planejarGlobal({
+			estado: this._dados,
+			hoje,
+			materia,
+			dificuldade: nota.dificuldade,
+			tipoSessao: "simulado",
+			xpBase: aprovado ? XP_BASE.simulado : XP_BASE_PROVA_REPROVADA,
+			bonusPromocao: aprovado ? bonusPromocao(topicosPromovidos) : 0,
+			pre: { hp: nota.hp, nivelDominio: nota.nivelDominio },
+		});
+
+		const nivelDepois = aprovado ? Math.max(NIVEL_DOMINADO, nota.nivelDominio) : nota.nivelDominio;
+		const notasEsperadas: NotaEsperada[] = [
+			{ notePath: nota.path, expectedNivelDominio: nivelDepois, expectedUltimaRevisao: aprovado ? hoje : nota.ultimaRevisao },
+		];
+		for (const caminho of promovidos) {
+			notasEsperadas.push({ notePath: caminho, expectedNivelDominio: NIVEL_DOMINADO, expectedUltimaRevisao: hoje });
+		}
+
+		const exec = await this.executarTransacao({ tipo: "prova", materia, snapshot: plano.snapshot, notasEsperadas });
+		if (!exec.ok) return exec;
+		const elevadas = [...(alvoPromovido ? [nota.path] : []), ...promovidos];
+		return this.montarResultado(exec, "prova", materia, plano, nota.nivelDominio, nivelDepois, elevadas, { aprovado, acertos, total });
+	}
+
+	/**
+	 * Contexto da Prova de Proficiência: o texto da PRÓPRIA nota alvo, sem o frontmatter. Com menos de 200 caracteres
+	 * úteis bloqueia o início da prova (evita questões genéricas/alucinadas).
+	 */
+	async lerConteudoParaProva(caminho: string): Promise<{ ok: true; conteudo: string } | { ok: false; mensagem: string }> {
+		let texto: string;
+		try {
+			texto = await this.storage.readFile(caminho);
+		} catch (erro) {
+			const mensagem = `Não foi possível ler a nota (${descreverErro(erro)}).`;
+			this.notify(`Study RPG: ${mensagem}`);
+			return { ok: false, mensagem };
+		}
+		if (contarCaracteresUteis(texto) < MIN_CARACTERES_PROVA) {
+			this.notify(MSG_CONTEUDO_INSUFICIENTE);
+			return { ok: false, mensagem: MSG_CONTEUDO_INSUFICIENTE };
+		}
+		return { ok: true, conteudo: removerFrontMatter(texto) };
 	}
 
 	/* ------------------------- Bônus das Missões (SPEC §4.1) ---------------- */
@@ -800,5 +912,64 @@ export class MotorEstudo {
 		await this.registrarMateria(materia);
 		this.emitirMudanca();
 		return { ok: true, materia };
+	}
+
+	/* ----------------- Trilha por lista e aba Mapa (SPEC §4.4) -------------- */
+
+	/** Gerador de trilha por lista: cria/reutiliza notas encadeadas por `prerequisitos`. */
+	async gerarTrilha(entrada: Omit<EntradaTrilha, "regrasPasta" | "hoje">): Promise<ResultadoTrilha> {
+		if (this._bloqueado) {
+			this.notify(MSG_BLOQUEADO);
+			return trilhaAbortada();
+		}
+		const resultado = await gerarTrilhaPura(
+			this.storage,
+			{ ...entrada, regrasPasta: this._dados.regrasPasta, hoje: this.hoje() },
+			this.notify,
+		);
+		if (!resultado.abortada) {
+			if (resultado.criadas + resultado.reutilizadas > 0) await this.registrarMateria(resultado.materia);
+			this.emitirMudanca();
+		}
+		return resultado;
+	}
+
+	private async resolverPrerequisitoExterno(caminho: string): Promise<ResolucaoExterna> {
+		try {
+			if (!(await this.storage.fileExists(caminho))) return { estado: "ausente" };
+			const fm = await this.storage.readFrontMatter(caminho);
+			// Existe no disco mas não pôde ser lido como nota: NÃO é "ausente" (a UI não oferece remoção).
+			if (fm === null) return { estado: "ilegivel" };
+			return { estado: "ok", nivelDominio: clampNivelDominio(fm.nivel_dominio) };
+		} catch (erro) {
+			console.error(`Study RPG: não foi possível resolver o pré-requisito "${caminho}"`, erro);
+			return { estado: "ilegivel" };
+		}
+	}
+
+	/** Mapa de pré-requisitos (Bloqueado / Disponível / Dominado). Nunca lança. */
+	async calcularMapa(): Promise<Mapa> {
+		const notas = await this.lerNotasRegistradas();
+		const externos = new Map<string, ResolucaoExterna>();
+		for (const caminho of caminhosExternos(notas)) externos.set(caminho, await this.resolverPrerequisitoExterno(caminho));
+		return montarMapa(notas, externos);
+	}
+
+	/** Remove de `prerequisitos` um caminho que não existe mais (arquivo movido/apagado). Só atua se ele realmente estiver ausente. */
+	async removerPrerequisito(notePath: string, prerequisito: string): Promise<{ ok: true } | { ok: false; mensagem: string }> {
+		if (this._bloqueado) return { ok: false, mensagem: MSG_BLOQUEADO };
+		const alvo = normalizarCaminho(prerequisito);
+		try {
+			if (await this.storage.fileExists(alvo)) {
+				return { ok: false, mensagem: "O pré-requisito existe no vault; mova ou edite a nota manualmente." };
+			}
+			await this.storage.processFrontMatter(notePath, (fm) => {
+				fm.prerequisitos = removerPrerequisitoDaLista(fm.prerequisitos, alvo);
+			});
+		} catch (erro) {
+			return { ok: false, mensagem: `Não foi possível remover o pré-requisito (${descreverErro(erro)}).` };
+		}
+		this.emitirMudanca();
+		return { ok: true };
 	}
 }

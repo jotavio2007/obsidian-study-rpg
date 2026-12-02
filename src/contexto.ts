@@ -16,4 +16,6 @@ export interface ContextoUI {
 	abrirConfiguracoes(): void;
 	/** Abre o modal "Cadastrar / Configurar Nota". */
 	abrirCadastro(caminho: string): void;
+	/** Abre o modal "Gerar trilha por lista" (Fase 2). */
+	abrirTrilha(): void;
 }

@@ -4,7 +4,8 @@ import type { ContextoUI } from "./src/contexto";
 import { diaCivilHoje } from "./src/dates";
 import { MotorEstudo } from "./src/engine";
 import { separarFrontMatter } from "./src/frontmatter";
-import { CadastroNotaModal } from "./src/modal";
+import { CadastroNotaModal, TrilhaModal } from "./src/modal";
+import { pastaDe } from "./src/notas";
 import { StudyRpgSettingTab } from "./src/settings";
 import type { FrontMatter, HttpClient, HttpRequest, HttpResponse, StorageAdapter } from "./src/types";
 import { CockpitView, VIEW_TYPE_COCKPIT } from "./src/view";
@@ -189,6 +190,12 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 		});
 
 		this.addCommand({
+			id: "gerar-trilha",
+			name: "Gerar trilha por lista",
+			callback: () => this.abrirTrilha(),
+		});
+
+		this.addCommand({
 			id: "reconciliar-sessoes",
 			name: "Reconciliar sessões pendentes",
 			callback: () => {
@@ -259,5 +266,11 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 
 	abrirCadastro(caminho: string): void {
 		new CadastroNotaModal(this, caminho).open();
+	}
+
+	abrirTrilha(): void {
+		// Pasta sugerida: a da nota ativa (ou a raiz do vault).
+		const arquivo = this.app.workspace.getActiveFile();
+		new TrilhaModal(this, arquivo ? pastaDe(arquivo.path) : "").open();
 	}
 }

@@ -63,6 +63,9 @@ export function resumoNivel(xpTotal: number): ResumoNivel {
 /** Texto do toast ao concluir uma sessão: `+X XP` e, quando houver, nível, domínio, missões e escudos. */
 export function mensagemSessao(r: SessaoConcluida): string {
 	const partes: string[] = [];
+	if (r.prova) {
+		partes.push(r.prova.aprovado ? `✅ Aprovado ${r.prova.acertos}/${r.prova.total}` : `❌ Reprovado ${r.prova.acertos}/${r.prova.total}`);
+	}
 	partes.push(r.bonusPromocao > 0 ? `+${r.xpTotal} XP (inclui +${r.bonusPromocao} de promoção)` : `+${r.xpTotal} XP`);
 	if (r.nivelGeralDepois > r.nivelGeralAntes) partes.push(`🎉 Nível ${r.nivelGeralDepois}!`);
 	if (r.nivelDominioDepois !== r.nivelDominioAntes) partes.push(`Domínio ${r.nivelDominioAntes}→${r.nivelDominioDepois}`);

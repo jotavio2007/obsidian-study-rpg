@@ -247,7 +247,7 @@ describe("T7 — alvos de toque >= 44px × 44px e layout para Android", () => {
 	const css = analisarCss(ler("styles.css"));
 
 	it("todo controle interativo declara min-height e min-width de 44px", () => {
-		const interativos = [".srpg-btn", ".srpg-btn--pequeno", ".srpg-btn--icone", ".srpg-select", ".srpg-input", ".srpg-opcao", ".srpg-linha-clicavel"];
+		const interativos = [".srpg-btn", ".srpg-btn--pequeno", ".srpg-btn--icone", ".srpg-select", ".srpg-input", ".srpg-opcao", ".srpg-linha-clicavel", ".srpg-aba"];
 		for (const seletor of interativos) {
 			assert.equal(px(declaracaoDe(css.topo, seletor, "min-height")), 44, `${seletor}: min-height`);
 			assert.equal(px(declaracaoDe(css.topo, seletor, "min-width")), 44, `${seletor}: min-width`);
@@ -256,12 +256,13 @@ describe("T7 — alvos de toque >= 44px × 44px e layout para Android", () => {
 
 	it("resumo de <details> (provedores/regras) e textarea também respeitam a altura mínima", () => {
 		assert.ok(px(declaracaoDe(css.topo, ".srpg-provedor__resumo", "min-height")) >= 44);
+		assert.ok(px(declaracaoDe(css.topo, ".srpg-grupo__resumo", "min-height")) >= 44);
 		assert.ok(px(declaracaoDe(css.topo, ".srpg-textarea", "min-height")) >= 44);
 		assert.ok(px(declaracaoDe(css.topo, ".srpg-btn--sessao", "min-height")) >= 44);
 	});
 
 	it("nenhum controle interativo fixa height/max-height abaixo de 44px", () => {
-		const interativos = new Set([".srpg-btn", ".srpg-btn--pequeno", ".srpg-btn--icone", ".srpg-select", ".srpg-input", ".srpg-opcao", ".srpg-linha-clicavel", ".srpg-provedor__resumo", ".srpg-textarea"]);
+		const interativos = new Set([".srpg-btn", ".srpg-btn--pequeno", ".srpg-btn--icone", ".srpg-select", ".srpg-input", ".srpg-opcao", ".srpg-linha-clicavel", ".srpg-provedor__resumo", ".srpg-grupo__resumo", ".srpg-aba", ".srpg-textarea"]);
 		for (const regra of [...css.topo, ...css.emMedia]) {
 			if (!interativos.has(regra.seletor)) continue;
 			for (const propriedade of ["height", "max-height", "min-height"]) {
@@ -287,13 +288,13 @@ describe("T7 — alvos de toque >= 44px × 44px e layout para Android", () => {
 	it("o JS só cria <button>/<select>/<textarea> com as classes de alvo de toque", () => {
 		const ui = ["src/view.ts", "src/modal.ts", "src/settings.ts"].map((arquivo) => ({ arquivo, codigo: semComentarios(ler(arquivo)) }));
 		let botoes = 0;
-		const classeDeToque = /srpg-btn|srpg-opcao|srpg-linha-clicavel/;
+		const classeDeToque = /srpg-btn|srpg-opcao|srpg-linha-clicavel|srpg-aba/;
 		for (const { arquivo, codigo } of ui) {
 			for (const m of codigo.matchAll(/createEl\(\s*"button"\s*,\s*\{([^}]*)\}/g)) {
 				botoes++;
 				let classes = m[1];
 				// `cls: variavel` ⇒ resolve a inicialização `const variavel = [ "srpg-..." ]` mais próxima, acima da chamada.
-				const variavel = /\bcls:\s*([A-Za-z_]\w*)\b/.exec(m[1]);
+				const variavel = /\bcls:\s*([A-Za-z_]\w*)\s*[,}]/.exec(`${m[1]},`);
 				if (variavel) {
 					const antes = codigo.slice(0, m.index ?? 0);
 					const inicio = [...antes.matchAll(new RegExp(`(?:const|let)\\s+${variavel[1]}\\s*(?::[^=]+)?=\\s*\\[([^\\]]*)\\]`, "g"))].pop();

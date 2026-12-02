@@ -1,8 +1,9 @@
 /**
  * Cockpit de Estudos (SPEC §6) — UI mobile-first.
  *
- * Seções: cabeçalho compacto (nível, barra de XP, streak, escudos, folga) · cartão da nota ativa ·
- * Missões Diárias · Fila de Revisão (menor HP primeiro). Estados vazios orientados a ação:
+ * Aba Cockpit: cabeçalho compacto (nível, barra de XP, streak, escudos, folga) · cartão da nota ativa ·
+ * Missões Diárias · Fila de Revisão (menor HP primeiro). Aba Mapa (SPEC §4.4): tópicos por status
+ * (Bloqueado/Disponível/Dominado), pré-requisitos ausentes e Prova de Proficiência. Estados vazios orientados a ação:
  *  - nota sem metadados  ⇒ CTA "Cadastrar Nota no Study RPG";
  *  - nenhuma nota aberta ⇒ só Missões + Fila de Revisão;
  *  - sem IA ativa        ⇒ CTA "Configurar IA" e botões manuais 100% funcionais offline.
@@ -24,6 +25,7 @@ import {
 import type { ContextoUI } from "./contexto";
 import type { SessaoConcluida } from "./engine";
 import { removerFrontMatter } from "./frontmatter";
+import type { ItemMapa, Mapa, PrerequisitoMapa } from "./mapa";
 import { ESCUDOS_MAXIMOS, NIVEL_DOMINIO_MAXIMO, resetarMissoesSeNecessario, todasMissoesConcluidas, type NomeMissao } from "./math";
 import {
 	DIFICULDADES,
@@ -53,10 +55,16 @@ const TIPO_DO_MODO: Readonly<Record<ModoDesafio, TipoSessao>> = {
 	prova: "simulado",
 };
 
+type Aba = "cockpit" | "mapa";
+
 type FaseDesafio = "carregando" | "pergunta" | "feynman-resposta" | "feynman-avaliando" | "resultado" | "erro";
 
 interface EstadoDesafio {
 	modo: ModoDesafio;
+	/** Prova de Proficiência (4 questões, registrada via `concluirProva`) — só nasce na aba Mapa. */
+	proficiencia: boolean;
+	/** Aba para a qual voltar ao fechar. */
+	origem: Aba;
 	caminho: string;
 	titulo: string;
 	contexto: ContextoNota;
@@ -154,9 +162,15 @@ export class CockpitView extends ItemView {
 	private raiz!: HTMLElement;
 	private avisosEl!: HTMLElement;
 	private cabecalhoEl!: HTMLElement;
+	private abasEl!: HTMLElement;
+	private cockpitEl!: HTMLElement;
+	private mapaEl!: HTMLElement;
 	private cartaoEl!: HTMLElement;
 	private missoesEl!: HTMLElement;
 	private filaEl!: HTMLElement;
+	private aba: Aba = "cockpit";
+	private tokenMapa = 0;
+	private readonly gruposAbertos = new Set<string>(["bloqueado", "disponivel"]);
 
 	private caminhoAtivo: string | null = null;
 	private dificuldadeSessao: Dificuldade | null = null;
@@ -201,9 +215,12 @@ export class CockpitView extends ItemView {
 		this.raiz = this.contentEl.createDiv({ cls: "srpg" });
 		this.avisosEl = this.raiz.createDiv({ cls: "srpg-avisos" });
 		this.cabecalhoEl = this.raiz.createDiv({ cls: "srpg-cabecalho" });
-		this.cartaoEl = this.raiz.createDiv({ cls: "srpg-secao srpg-cartao" });
-		this.missoesEl = this.raiz.createDiv({ cls: "srpg-secao" });
-		this.filaEl = this.raiz.createDiv({ cls: "srpg-secao" });
+		this.abasEl = this.raiz.createDiv({ cls: "srpg-abas", attr: { role: "tablist", "aria-label": "Seções do Study RPG" } });
+		this.cockpitEl = this.raiz.createDiv({ cls: "srpg-aba-corpo", attr: { role: "tabpanel" } });
+		this.mapaEl = this.raiz.createDiv({ cls: "srpg-aba-corpo", attr: { role: "tabpanel" } });
+		this.cartaoEl = this.cockpitEl.createDiv({ cls: "srpg-secao srpg-cartao" });
+		this.missoesEl = this.cockpitEl.createDiv({ cls: "srpg-secao" });
+		this.filaEl = this.cockpitEl.createDiv({ cls: "srpg-secao" });
 
 		this.registerEvent(this.app.workspace.on("file-open", () => this.aoMudarArquivoAtivo()));
 		this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.aoMudarArquivoAtivo()));
@@ -255,8 +272,40 @@ export class CockpitView extends ItemView {
 	private async renderTudo(): Promise<void> {
 		this.renderAvisos();
 		this.renderCabecalho();
+		this.renderAbas();
+		if (this.aba === "mapa") {
+			await this.renderMapa();
+			return;
+		}
 		this.renderMissoes();
 		await Promise.all([this.renderCartao(), this.renderFila()]);
+	}
+
+	/* ---------------------------------- Abas -------------------------------- */
+
+	private renderAbas(): void {
+		const el = this.abasEl;
+		el.empty();
+		const abas: Array<[Aba, string]> = [
+			["cockpit", "Cockpit"],
+			["mapa", "Mapa"],
+		];
+		for (const [id, rotulo] of abas) {
+			const selecionada = this.aba === id;
+			const botao = el.createEl("button", { cls: selecionada ? "srpg-aba srpg-aba--ativa" : "srpg-aba", text: rotulo });
+			botao.type = "button";
+			botao.setAttr("role", "tab");
+			botao.setAttr("aria-selected", selecionada);
+			botao.addEventListener("click", () => this.irParaAba(id));
+		}
+		this.cockpitEl.toggle(this.aba === "cockpit");
+		this.mapaEl.toggle(this.aba === "mapa");
+	}
+
+	private irParaAba(aba: Aba): void {
+		if (this.aba === aba) return;
+		this.aba = aba;
+		void this.renderTudo();
 	}
 
 	private renderAvisos(): void {
@@ -426,6 +475,172 @@ export class CockpitView extends ItemView {
 		const folha = aberta ?? this.app.workspace.getLeaf("tab");
 		await folha.openFile(arquivo);
 		await this.app.workspace.revealLeaf(folha);
+	}
+
+	/* ------------------------------ Aba Mapa (§4.4) ------------------------- */
+
+	private async renderMapa(): Promise<void> {
+		const token = ++this.tokenMapa;
+		let mapa: Mapa | null = null;
+		try {
+			mapa = await this.ctx.engine.calcularMapa();
+		} catch (erro) {
+			console.error("Study RPG: falha ao montar o mapa", erro);
+		}
+		if (token !== this.tokenMapa) return; // render obsoleto
+
+		const el = this.mapaEl;
+		el.empty();
+		const barra = el.createDiv({ cls: "srpg-linha srpg-linha--quebra srpg-linha--entre" });
+		barra.createEl("h3", { cls: "srpg-titulo", text: "Mapa de pré-requisitos" });
+		criarBotao(barra, "Gerar trilha por lista", () => this.ctx.abrirTrilha(), {
+			variante: "cta",
+			desabilitado: this.ctx.engine.bloqueado,
+		});
+
+		if (mapa === null) {
+			el.createDiv({ cls: "srpg-aviso", text: "Não foi possível montar o mapa agora. Tente novamente em instantes." });
+			return;
+		}
+		if (mapa.total === 0) {
+			el.createDiv({
+				cls: "srpg-card srpg-card--vazio srpg-dica",
+				text: "Nenhum tópico cadastrado. Use “Gerar trilha por lista” para criar uma sequência de notas encadeadas, ou cadastre suas notas pelo Cockpit.",
+			});
+			return;
+		}
+
+		const temIA = this.ctx.ia.temProvedorUtilizavel();
+		if (!temIA) {
+			const aviso = el.createDiv({ cls: "srpg-aviso srpg-aviso--leve" });
+			aviso.createSpan({ text: "A Prova de Proficiência precisa de uma IA ativa." });
+			criarBotao(aviso, "Configurar IA", () => this.ctx.abrirConfiguracoes(), { classe: "srpg-btn--pequeno" });
+		}
+
+		this.pintarGrupoMapa(el, "bloqueado", "🔒 Bloqueado", "Algum pré-requisito está abaixo do nível 2.", mapa.bloqueados, true, temIA);
+		this.pintarGrupoMapa(el, "disponivel", "📖 Disponível", "Pré-requisitos em dia — pode estudar.", mapa.disponiveis, true, temIA);
+		this.pintarGrupoMapa(el, "dominado", "✅ Dominado", "Nível 2 ou mais.", mapa.dominados, false, temIA);
+	}
+
+	private pintarGrupoMapa(
+		pai: HTMLElement,
+		chave: string,
+		titulo: string,
+		dica: string,
+		itens: ItemMapa[],
+		permiteProva: boolean,
+		temIA: boolean,
+	): void {
+		const grupo = pai.createEl("details", { cls: `srpg-grupo srpg-grupo--${chave}` });
+		if (this.gruposAbertos.has(chave)) grupo.setAttr("open", "");
+		grupo.addEventListener("toggle", () => {
+			if (grupo.open) this.gruposAbertos.add(chave);
+			else this.gruposAbertos.delete(chave);
+		});
+		const resumo = grupo.createEl("summary", { cls: "srpg-grupo__resumo" });
+		resumo.createSpan({ cls: "srpg-grupo__titulo", text: titulo });
+		resumo.createSpan({ cls: "srpg-chip", text: String(itens.length) });
+		if (itens.length === 0) {
+			grupo.createDiv({ cls: "srpg-dica", text: "Nenhum tópico aqui." });
+			return;
+		}
+		grupo.createDiv({ cls: "srpg-dica", text: dica });
+		const lista = grupo.createEl("ul", { cls: "srpg-mapa" });
+		for (const item of itens) this.pintarItemMapa(lista, item, permiteProva, temIA);
+	}
+
+	private pintarItemMapa(lista: HTMLElement, item: ItemMapa, permiteProva: boolean, temIA: boolean): void {
+		const { nota } = item;
+		const li = lista.createEl("li", { cls: "srpg-mapa__item" });
+
+		const abrir = li.createEl("button", { cls: "srpg-linha-clicavel" });
+		abrir.type = "button";
+		abrir.setAttr("aria-label", `Abrir ${nota.titulo}`);
+		const nome = abrir.createDiv({ cls: "srpg-fila__nome" });
+		nome.createSpan({ cls: "srpg-fila__titulo", text: nota.topico ?? nota.titulo });
+		nome.createSpan({ cls: "srpg-chip srpg-chip--pequeno", text: rotuloMateria(nota.materia ?? "") });
+		const meta = abrir.createDiv({ cls: "srpg-linha srpg-linha--quebra" });
+		meta.createSpan({ cls: "srpg-rotulo", text: `Domínio ${nota.nivelDominio}/${NIVEL_DOMINIO_MAXIMO}` });
+		criarPontos(meta, nota.nivelDominio, NIVEL_DOMINIO_MAXIMO);
+		meta.createSpan({ cls: `srpg-hp srpg-hp--${faixaHp(nota.hp)}`, text: `HP ${nota.hp}%` });
+		abrir.addEventListener("click", () => void this.abrirNota(nota.path));
+
+		if (item.prerequisitos.length > 0) {
+			const ul = li.createEl("ul", { cls: "srpg-prereqs" });
+			for (const pre of item.prerequisitos) this.pintarPrerequisito(ul, item, pre);
+		}
+
+		if (permiteProva) {
+			criarBotao(li, "Prova de Proficiência", () => void this.iniciarProva(nota), {
+				classe: "srpg-btn--bloco",
+				desabilitado: !temIA || this.ocupado || this.ctx.ia.inFlight || this.ctx.engine.bloqueado,
+				aria: `Fazer a Prova de Proficiência de ${nota.topico ?? nota.titulo}`,
+			});
+		}
+	}
+
+	private pintarPrerequisito(ul: HTMLElement, item: ItemMapa, pre: PrerequisitoMapa): void {
+		const classe = pre.estado === "ausente" ? "srpg-prereq srpg-prereq--ausente" : pre.pendente ? "srpg-prereq srpg-prereq--pendente" : "srpg-prereq";
+		const li = ul.createEl("li", { cls: classe });
+		li.createSpan({ cls: "srpg-prereq__nome", text: `↳ ${pre.titulo}` });
+		if (pre.estado === "ausente") {
+			// Arquivo movido ou apagado: conta como nível 0 e pode ser removido da lista.
+			li.createSpan({ cls: "srpg-chip srpg-chip--aviso", text: "⚠ Ausente" });
+			criarBotao(li, "Remover pré-requisito", () => void this.removerPrerequisito(item.nota.path, pre.caminho), {
+				classe: "srpg-btn--pequeno",
+				variante: "perigo",
+				desabilitado: this.ocupado || this.ctx.engine.bloqueado,
+			});
+		} else if (pre.estado === "ilegivel") {
+			li.createSpan({ cls: "srpg-chip srpg-chip--aviso", text: "⚠ Não foi possível ler" });
+		} else {
+			li.createSpan({ cls: "srpg-chip", text: `nível ${pre.nivelDominio}` });
+		}
+	}
+
+	private async removerPrerequisito(notePath: string, caminho: string): Promise<void> {
+		if (this.ocupado) return;
+		this.ocupado = true;
+		try {
+			const r = await this.ctx.engine.removerPrerequisito(notePath, caminho);
+			new Notice(r.ok ? "Pré-requisito removido." : r.mensagem);
+		} finally {
+			this.ocupado = false;
+			await this.renderTudo();
+		}
+	}
+
+	/** Prova de Proficiência (4 questões sobre a nota alvo). O motor bloqueia notas com menos de 200 caracteres úteis. */
+	private async iniciarProva(nota: NotaEstudo): Promise<void> {
+		if (this.desafio || this.ctx.ia.inFlight || this.ocupado) return;
+		const conteudo = await this.ctx.engine.lerConteudoParaProva(nota.path);
+		if (!conteudo.ok) return; // o motor já exibiu o Notice ("Adicione conteúdo à nota antes de desafiá-la")
+		const titulo = nota.topico ?? nota.titulo;
+		const desafio: EstadoDesafio = {
+			modo: "prova",
+			proficiencia: true,
+			origem: "mapa",
+			caminho: nota.path,
+			titulo,
+			contexto: { titulo, materia: nota.materia, conteudo: conteudo.conteudo },
+			fase: "carregando",
+			provedor: null,
+			questoes: [],
+			indice: 0,
+			escolhas: [],
+			pergunta: null,
+			respostaTexto: "",
+			correcao: null,
+			mensagem: null,
+			semProvedor: false,
+			sessao: null,
+			registrando: false,
+			registroFalhou: false,
+		};
+		this.desafio = desafio;
+		this.aba = "cockpit"; // o painel do desafio vive no Cockpit; ao fechar, volta ao Mapa
+		await this.renderTudo();
+		await this.buscarQuestoes(desafio);
 	}
 
 	/* ------------------------------ Cartão da nota -------------------------- */
@@ -624,6 +839,8 @@ export class CockpitView extends ItemView {
 		const titulo = nota.topico ?? nota.titulo;
 		const desafio: EstadoDesafio = {
 			modo,
+			proficiencia: false,
+			origem: "cockpit",
 			caminho: nota.path,
 			titulo,
 			contexto: { titulo, materia: nota.materia, conteudo },
@@ -668,8 +885,11 @@ export class CockpitView extends ItemView {
 			desafio.indice = 0;
 			desafio.fase = "pergunta";
 		} else if (r.motivo === "cancelado") {
+			this.aba = desafio.origem;
 			this.desafio = null;
 			new Notice("Desafio cancelado.");
+			await this.renderTudo();
+			return;
 		} else {
 			desafio.fase = "erro";
 			desafio.mensagem = r.mensagem;
@@ -754,11 +974,17 @@ export class CockpitView extends ItemView {
 		desafio.registroFalhou = false;
 		desafio.mensagem = null;
 		if (this.desafio === desafio) this.pintarDesafio();
-		const r = await this.ctx.engine.concluirSessao({
-			notePath: desafio.caminho,
-			tipoSessao: TIPO_DO_MODO[desafio.modo],
-			dificuldade: this.dificuldadeSessao,
-		});
+		const r = desafio.proficiencia
+			? await this.ctx.engine.concluirProva({
+					notePath: desafio.caminho,
+					acertos: desafio.escolhas.filter((escolha, i) => escolha === desafio.questoes[i].gabarito).length,
+					total: desafio.questoes.length,
+				})
+			: await this.ctx.engine.concluirSessao({
+					notePath: desafio.caminho,
+					tipoSessao: TIPO_DO_MODO[desafio.modo],
+					dificuldade: this.dificuldadeSessao,
+				});
 		desafio.registrando = false;
 		if (r.ok) {
 			new Notice(mensagemSessao(r), 6000);
@@ -777,6 +1003,7 @@ export class CockpitView extends ItemView {
 
 	private fecharDesafio(): void {
 		if (this.ctx.ia.inFlight) this.ctx.ia.cancelar();
+		if (this.desafio) this.aba = this.desafio.origem;
 		this.desafio = null;
 		void this.renderTudo();
 	}
@@ -793,7 +1020,8 @@ export class CockpitView extends ItemView {
 
 		const card = el.createDiv({ cls: "srpg-card srpg-desafio" });
 		const topo = card.createDiv({ cls: "srpg-linha srpg-linha--entre" });
-		topo.createEl("h3", { cls: "srpg-titulo", text: `${ROTULO_MODO[desafio.modo].split(" · ")[0]} · ${desafio.titulo}` });
+		const rotuloModo = desafio.proficiencia ? "Prova de Proficiência" : ROTULO_MODO[desafio.modo].split(" · ")[0];
+		topo.createEl("h3", { cls: "srpg-titulo", text: `${rotuloModo} · ${desafio.titulo}` });
 		criarBotao(topo, "Fechar", () => this.fecharDesafio(), { classe: "srpg-btn--pequeno", aria: "Fechar desafio" });
 
 		switch (desafio.fase) {
@@ -881,6 +1109,15 @@ export class CockpitView extends ItemView {
 		// Última questão: resultado final e registro da sessão.
 		const acertos = desafio.escolhas.filter((e, i) => e === desafio.questoes[i].gabarito).length;
 		card.createEl("h4", { cls: "srpg-subtitulo", text: `Resultado: ${acertos}/${total} acertos` });
+		if (desafio.proficiencia) {
+			const aprovado = acertos / total >= 0.75;
+			card.createDiv({
+				cls: aprovado ? "srpg-bonus srpg-bonus--ok" : "srpg-aviso",
+				text: aprovado
+					? "✅ Aprovado! O tópico e os pré-requisitos diretos pendentes foram promovidos."
+					: "❌ Reprovado (mínimo de 75%). O tópico continua bloqueado — estude os pré-requisitos e tente de novo quando quiser.",
+			});
+		}
 		this.pintarRegistro(card, desafio);
 	}
 

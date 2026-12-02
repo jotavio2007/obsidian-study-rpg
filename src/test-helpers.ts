@@ -40,8 +40,10 @@ export class MemoriaStorage implements StorageAdapter {
 	falhasFileExists = new Set<string>();
 	/** Se definido, `loadData` lança este erro (ex.: erro de I/O não-JSON). */
 	erroLoadData: Error | null = null;
-	/** Se `true`, `writeFile` do backup falha. */
+	/** Se `true`, TODO `writeFile` falha (ex.: backup do data.json). */
 	falhaWriteFile = false;
+	/** Caminhos específicos cujo `writeFile` falha. */
+	falhasWriteFile = new Set<string>();
 	/** Atraso assíncrono artificial (ms) nas operações de escrita, para expor concorrência. */
 	atrasoMs = 0;
 
@@ -93,7 +95,7 @@ export class MemoriaStorage implements StorageAdapter {
 		const c = normalizarCaminho(caminho);
 		this.chamadas.push(`writeFile:${c}`);
 		await this.pausa();
-		if (this.falhaWriteFile) throw new Error("falha simulada em writeFile");
+		if (this.falhaWriteFile || this.falhasWriteFile.has(c)) throw new Error(`falha simulada em writeFile("${c}")`);
 		if (c === normalizarCaminho(this.caminhoDados)) this.dadosBrutos = conteudo;
 		else this.arquivos.set(c, conteudo);
 	}

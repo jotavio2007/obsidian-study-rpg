@@ -27,7 +27,7 @@ describe("separarFrontMatter / removerFrontMatter", () => {
 		assert.equal(separarFrontMatter("---\n---\ncorpo").corpo, "corpo");
 		assert.equal(separarFrontMatter("---\n---\ncorpo").yaml, "");
 		assert.equal(removerFrontMatter("---\r\nmateria: x\r\n---\r\nCorpo CRLF"), "Corpo CRLF");
-		assert.equal(removerFrontMatter("﻿---\nmateria: x\n---\nCom BOM"), "Com BOM");
+		assert.equal(removerFrontMatter("\uFEFF---\nmateria: x\n---\nCom BOM"), "Com BOM");
 	});
 
 	it("sem cerca de fechamento: não remove nada", () => {

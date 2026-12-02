@@ -10,7 +10,7 @@
 
 import type { FrontMatter } from "./types";
 
-const BOM = "﻿";
+const BOM = "\uFEFF";
 
 export interface BlocoFrontMatter {
 	/** YAML entre as cercas `---` (sem as cercas); `null` se a nota não possui frontmatter. */

@@ -19,7 +19,7 @@ export const ROTULO_DIFICULDADE: Readonly<Record<Dificuldade, string>> = {
 const NOMES_RESERVADOS = new Set(["__proto__", "constructor", "prototype"]);
 
 export function semAcentos(texto: string): string {
-	return texto.normalize("NFD").replace(/[̀-ͯ]/g, "");
+	return texto.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 }
 
 /** Chave de comparação tolerante: minúsculas, sem acentos, espaços colapsados. */
