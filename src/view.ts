@@ -9,7 +9,7 @@
  *  - sem IA ativa        ⇒ CTA "Configurar IA" e botões manuais 100% funcionais offline.
  */
 
-import { ItemView, MarkdownView, Notice, TFile, debounce, type WorkspaceLeaf } from "obsidian";
+import { ItemView, MarkdownView, Notice, TFile, debounce, type Debouncer, type WorkspaceLeaf } from "obsidian";
 import type { ContextoNota, CorrecaoFeynman, PerguntaFeynman, Questao } from "./ai";
 import {
 	DESCRICAO_MISSAO,
@@ -79,6 +79,8 @@ interface EstadoDesafio {
 	respostaTexto: string;
 	correcao: CorrecaoFeynman | null;
 	mensagem: string | null;
+	/** Motivo de cada provedor que falhou (HTTP + mensagem da API + URL final), para depuração. */
+	detalhes: string[];
 	semProvedor: boolean;
 	sessao: SessaoConcluida | null;
 	registrando: boolean;
@@ -180,6 +182,9 @@ export class CockpitView extends ItemView {
 	private ocupado = false;
 	private tokenCartao = 0;
 	private tokenFila = 0;
+	/** `true` após `onClose`: nenhum render (nem leitura de notas) acontece numa view fechada. */
+	private fechada = false;
+	private readonly renderAdiado: Debouncer<[], void>;
 	private readonly agendarRender: () => void;
 
 	constructor(
@@ -187,14 +192,16 @@ export class CockpitView extends ItemView {
 		private readonly ctx: ContextoUI,
 	) {
 		super(leaf);
-		const adiado = debounce(
+		this.renderAdiado = debounce(
 			() => {
 				void this.renderTudo();
 			},
 			200,
 			true,
 		);
-		this.agendarRender = () => void adiado();
+		this.agendarRender = () => {
+			if (!this.fechada) this.renderAdiado();
+		};
 	}
 
 	getViewType(): string {
@@ -210,6 +217,7 @@ export class CockpitView extends ItemView {
 	}
 
 	override async onOpen(): Promise<void> {
+		this.fechada = false;
 		this.contentEl.empty();
 		this.contentEl.addClass("srpg-view");
 		this.raiz = this.contentEl.createDiv({ cls: "srpg" });
@@ -237,6 +245,8 @@ export class CockpitView extends ItemView {
 	}
 
 	override async onClose(): Promise<void> {
+		this.fechada = true;
+		this.renderAdiado.cancel(); // um render agendado leria todas as notas do vault depois de fechar
 		if (this.desafio && (this.desafio.fase === "carregando" || this.desafio.fase === "feynman-avaliando")) {
 			this.ctx.ia.cancelar();
 		}
@@ -270,6 +280,7 @@ export class CockpitView extends ItemView {
 	/* -------------------------------- Render -------------------------------- */
 
 	private async renderTudo(): Promise<void> {
+		if (this.fechada) return;
 		this.renderAvisos();
 		this.renderCabecalho();
 		this.renderAbas();
@@ -632,6 +643,7 @@ export class CockpitView extends ItemView {
 			respostaTexto: "",
 			correcao: null,
 			mensagem: null,
+			detalhes: [],
 			semProvedor: false,
 			sessao: null,
 			registrando: false,
@@ -853,6 +865,7 @@ export class CockpitView extends ItemView {
 			respostaTexto: "",
 			correcao: null,
 			mensagem: null,
+			detalhes: [],
 			semProvedor: false,
 			sessao: null,
 			registrando: false,
@@ -875,6 +888,7 @@ export class CockpitView extends ItemView {
 	private async buscarQuestoes(desafio: EstadoDesafio): Promise<void> {
 		desafio.fase = "carregando";
 		desafio.mensagem = null;
+		desafio.detalhes = [];
 		desafio.provedor = null;
 		this.pintarDesafio();
 		const r = await this.ctx.ia.gerarQuestoes(desafio.modo === "kumon" ? "kumon" : "prova", desafio.contexto, this.aoProgresso(desafio));
@@ -893,6 +907,7 @@ export class CockpitView extends ItemView {
 		} else {
 			desafio.fase = "erro";
 			desafio.mensagem = r.mensagem;
+			desafio.detalhes = r.detalhes;
 			desafio.semProvedor = r.motivo === "sem-provedor";
 		}
 		await this.renderCartao();
@@ -901,6 +916,7 @@ export class CockpitView extends ItemView {
 	private async buscarPerguntaFeynman(desafio: EstadoDesafio): Promise<void> {
 		desafio.fase = "carregando";
 		desafio.mensagem = null;
+		desafio.detalhes = [];
 		desafio.provedor = null;
 		this.pintarDesafio();
 		// Etapa 1: só gera a pergunta — NÃO gera sessionId nem XP.
@@ -915,6 +931,7 @@ export class CockpitView extends ItemView {
 		} else {
 			desafio.fase = "erro";
 			desafio.mensagem = r.mensagem;
+			desafio.detalhes = r.detalhes;
 			desafio.semProvedor = r.motivo === "sem-provedor";
 		}
 		await this.renderCartao();
@@ -944,6 +961,7 @@ export class CockpitView extends ItemView {
 		}
 		desafio.fase = "feynman-avaliando";
 		desafio.mensagem = null;
+		desafio.detalhes = [];
 		desafio.provedor = null;
 		this.pintarDesafio();
 		const r = await this.ctx.ia.avaliarFeynman(
@@ -965,6 +983,7 @@ export class CockpitView extends ItemView {
 		// Falha ou cancelamento: volta ao campo com o TEXTO PRESERVADO para nova tentativa.
 		desafio.fase = "feynman-resposta";
 		desafio.mensagem = r.motivo === "cancelado" ? null : r.mensagem;
+		desafio.detalhes = r.motivo === "cancelado" ? [] : r.detalhes;
 		this.pintarDesafio();
 	}
 
@@ -1055,8 +1074,19 @@ export class CockpitView extends ItemView {
 		criarBotao(card, "Cancelar", () => this.cancelarRequisicao(), { classe: "srpg-btn--bloco" });
 	}
 
+	/** Lista "Provedor: HTTP 404 — … Resposta da API: … URL: …" de cada hop que falhou (depuração no próprio app). */
+	private pintarDetalhesIA(card: HTMLElement, detalhes: readonly string[]): void {
+		if (detalhes.length === 0) return;
+		const caixa = card.createEl("details", { cls: "srpg-detalhes-ia" });
+		caixa.setAttr("open", "");
+		caixa.createEl("summary", { cls: "srpg-detalhes-ia__resumo", text: "O que cada provedor respondeu" });
+		const lista = caixa.createEl("ul", { cls: "srpg-lista" });
+		for (const detalhe of detalhes) lista.createEl("li", { text: detalhe });
+	}
+
 	private pintarErro(card: HTMLElement, desafio: EstadoDesafio): void {
 		card.createDiv({ cls: "srpg-aviso", text: desafio.mensagem ?? "Não foi possível gerar o desafio." });
+		this.pintarDetalhesIA(card, desafio.detalhes);
 		const acoes = card.createDiv({ cls: "srpg-grade" });
 		if (desafio.semProvedor) {
 			criarBotao(acoes, "Configurar IA", () => this.ctx.abrirConfiguracoes(), { variante: "cta" });
@@ -1132,7 +1162,10 @@ export class CockpitView extends ItemView {
 		area.addEventListener("input", () => {
 			desafio.respostaTexto = area.value;
 		});
-		if (desafio.mensagem) card.createDiv({ cls: "srpg-aviso", text: `${desafio.mensagem} Seu texto foi preservado — tente novamente.` });
+		if (desafio.mensagem) {
+			card.createDiv({ cls: "srpg-aviso", text: `${desafio.mensagem} Seu texto foi preservado — tente novamente.` });
+			this.pintarDetalhesIA(card, desafio.detalhes);
+		}
 		const acoes = card.createDiv({ cls: "srpg-grade" });
 		criarBotao(acoes, desafio.mensagem ? "Tentar novamente" : "Enviar resposta", () => void this.enviarFeynman(), { variante: "cta" });
 		criarBotao(acoes, "Desistir", () => this.fecharDesafio());

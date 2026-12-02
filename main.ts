@@ -1,4 +1,4 @@
-import { Notice, Platform, Plugin, TFile, normalizePath, parseYaml, requestUrl } from "obsidian";
+import { Notice, Platform, Plugin, TFile, normalizePath, parseYaml, requestUrl, type Modal } from "obsidian";
 import { CascataIA } from "./src/ai";
 import type { ContextoUI } from "./src/contexto";
 import { diaCivilHoje } from "./src/dates";
@@ -54,14 +54,14 @@ export function criarStorageAdapter(plugin: Plugin): StorageAdapter {
 
 		async writeFile(caminho: string, conteudo: string): Promise<void> {
 			const p = normalizePath(caminho);
-			const f = arquivo(p);
-			if (f) {
-				await app.vault.modify(f, conteudo);
-			} else if (ehConfiguracao(p)) {
-				await app.vault.adapter.write(p, conteudo);
-			} else {
-				await app.vault.create(p, conteudo);
+			if (ehConfiguracao(p)) {
+				await app.vault.adapter.write(p, conteudo); // backup do data.json (fora do índice do vault)
+				return;
 			}
+			// Notas só são CRIADAS por aqui (trilha). Se a nota surgiu entre a checagem e a escrita (ex.: sync),
+			// falha em vez de sobrescrever o conteúdo do usuário — `vault.create` também recusa arquivo existente.
+			if (arquivo(p)) throw new Error(`"${p}" já existe no vault; o Study RPG nunca sobrescreve uma nota existente.`);
+			await app.vault.create(p, conteudo);
 		},
 
 		async createFolder(caminho: string): Promise<void> {
@@ -106,6 +106,10 @@ export function criarStorageAdapter(plugin: Plugin): StorageAdapter {
 				})
 				.map((f) => f.path);
 		},
+
+		resolverLink(link: string, origem: string): string | null {
+			return app.metadataCache.getFirstLinkpathDest(link, origem)?.path ?? null;
+		},
 	};
 }
 
@@ -145,6 +149,9 @@ export function criarHttpClient(): HttpClient {
 export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 	engine!: MotorEstudo;
 	ia!: CascataIA;
+	private abaConfiguracoes: StudyRpgSettingTab | null = null;
+	/** Modais abertos pelo plugin: o Obsidian não os fecha sozinho quando o plugin é desativado/atualizado. */
+	private readonly modaisAbertos = new Set<Modal>();
 
 	get manifestId(): string {
 		return this.manifest.id;
@@ -166,7 +173,8 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 		});
 
 		this.registerView(VIEW_TYPE_COCKPIT, (folha) => new CockpitView(folha, this));
-		this.addSettingTab(new StudyRpgSettingTab(this.app, this, this));
+		this.abaConfiguracoes = new StudyRpgSettingTab(this.app, this, this);
+		this.addSettingTab(this.abaConfiguracoes);
 
 		this.addRibbonIcon("trophy", "Study RPG: abrir cockpit de estudos", () => {
 			void this.abrirCockpit();
@@ -234,7 +242,21 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 	}
 
 	override onunload(): void {
-		this.ia?.cancelar();
+		this.ia?.cancelar(); // descarta respostas tardias de IA (nenhuma muta estado depois disto)
+		// Grava JÁ uma edição de configuração ainda no debounce: se ela disparasse depois, uma instância nova do
+		// plugin (atualização pelo BRAT) teria seu data.json sobrescrito por este estado antigo.
+		this.abaConfiguracoes?.descarregar();
+		for (const modal of [...this.modaisAbertos]) modal.close();
+		this.modaisAbertos.clear();
+	}
+
+	modalFechado(modal: Modal): void {
+		this.modaisAbertos.delete(modal);
+	}
+
+	private abrirModal(modal: Modal): void {
+		this.modaisAbertos.add(modal);
+		modal.open();
 	}
 
 	private async iniciarEstado(): Promise<void> {
@@ -265,12 +287,12 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 	}
 
 	abrirCadastro(caminho: string): void {
-		new CadastroNotaModal(this, caminho).open();
+		this.abrirModal(new CadastroNotaModal(this, caminho));
 	}
 
 	abrirTrilha(): void {
 		// Pasta sugerida: a da nota ativa (ou a raiz do vault).
 		const arquivo = this.app.workspace.getActiveFile();
-		new TrilhaModal(this, arquivo ? pastaDe(arquivo.path) : "").open();
+		this.abrirModal(new TrilhaModal(this, arquivo ? pastaDe(arquivo.path) : ""));
 	}
 }

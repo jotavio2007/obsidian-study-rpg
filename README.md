@@ -13,7 +13,7 @@ streak com escudos e dia de folga, revisão espaçada com "HP" por nota, missõe
 Cada push na `main` que mude a versão do `manifest.json` publica uma *release* com `main.js`, `manifest.json` e
 `styles.css` (veja [Release](#release)).
 
-## O que o plugin faz (v1.1.0)
+## O que o plugin faz (v1.1.1)
 
 - **Cockpit** (ícone de troféu / comando *Abrir cockpit de estudos*): nível geral, barra de XP, streak, escudos,
   dia de folga, cartão da nota ativa, Missões Diárias e Fila de Revisão (menor HP primeiro).
@@ -33,6 +33,24 @@ Cada push na `main` que mude a versão do `manifest.json` publica uma *release* 
   XP de simulado + bônus de promoção (até 100); abaixo disso rende XP de consolação e o tópico segue bloqueado.
 
 As chaves de API ficam no `data.json` do plugin, dentro do seu vault (ele é ignorado pelo Git deste repositório).
+
+## Configurando a IA e resolvendo erros (HTTP 400/401/404/429)
+
+- **Gemini (Google AI Studio):** URL base `https://generativelanguage.googleapis.com/v1beta/openai`, a sua chave
+  `AIza…` e um modelo disponível para ela (ex.: `gemini-2.5-flash`, `gemini-2.5-flash-lite` ou o alias
+  `gemini-flash-latest`). O plugin chama `…/v1beta/openai/chat/completions` — o **mesmo** endereço no
+  *Testar conexão* e nas gerações.
+- Abaixo do campo **URL base** aparece o **endpoint final** que será chamado. Erros comuns são corrigidos sozinhos
+  (e informados ali): endpoint colado inteiro (`…/chat/completions`), barras duplicadas, `/v1` a mais no Gemini,
+  espaços/caracteres invisíveis colados, `Bearer ` colado junto da chave, `models/` ou letra maiúscula no modelo do Gemini.
+- Quando um provedor falha, o aviso e o status do *Testar conexão* mostram **o status HTTP, a mensagem real da API,
+  a URL final (sem a chave) e o modelo enviado**. No desafio, *"O que cada provedor respondeu"* lista o motivo de cada um.
+  - `404` **sem** mensagem da API ⇒ o caminho da URL não existe: confira a URL base.
+  - `404` **com** mensagem (ex.: `models/… is not found` / `no longer available`) ⇒ o *modelo* não existe ou foi
+    aposentado/não está liberado para a sua chave: troque o modelo.
+  - `400` com `API key not valid` (é assim que o Gemini responde) ou `401/403` ⇒ chave errada ou de outro provedor.
+  - `429` ⇒ limite de requisições; com cota **diária** esgotada o provedor fica pausado até o dia seguinte e a cascata
+    segue para o próximo provedor ativo.
 
 ## Desenvolvimento
 
@@ -55,7 +73,7 @@ npm run build      # type-check + bundle de produção (gera main.js)
 | `src/trilha.ts`, `src/mapa.ts` | Gerador de trilha por lista (`slugify`, reutilização de notas) e classificação do Mapa de pré-requisitos |
 | `src/storage.ts` | Filas (`saveQueue`, `frontmatterQueues`), estado padrão, sanitização e recuperação de `loadData()` |
 | `src/engine.ts` | `transactionQueue`, transação em 2 fases, reconciliação, decaimento, bônus de missões, Prova de Proficiência |
-| `src/ai.ts` | Cascata de IA: reset diário persistido, timeout, `requestEpoch`, parse JSON, schemas |
+| `src/ai.ts` | Cascata de IA: montagem **única** da requisição (`montarRequisicaoChat`: URL + cabeçalhos + corpo, usada pelo teste de conexão e pela geração), normalização de URL/chave/modelo, diagnóstico de erros HTTP, reset diário persistido, timeout, `requestEpoch`, parse JSON, schemas |
 | `src/view.ts`, `src/modal.ts`, `src/settings.ts`, `styles.css` | Interface mobile-first (alvos ≥ 44px, `safe-area`) |
 
 Toda a lógica fica fora dos módulos que importam o `obsidian`, então roda em Node com adaptadores em memória

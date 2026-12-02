@@ -42,6 +42,7 @@ import {
 	resolverNota,
 	valorVazio,
 	type NotaEstudo,
+	type ResolverLink,
 } from "./notas";
 import { ArmazenamentoSerial, FilaSerial, carregarDados, dadosPadrao, type ResultadoCarga } from "./storage";
 import { gerarTrilha as gerarTrilhaPura, trilhaAbortada, type EntradaTrilha, type ResultadoTrilha } from "./trilha";
@@ -212,6 +213,8 @@ export class MotorEstudo {
 	private _dados: DadosPlugin;
 	private _bloqueado = false;
 	private _resultadoCarga: ResultadoCarga | null = null;
+	/** Resolução de `[[links]]` em `prerequisitos` como o Obsidian faz (o adaptador real usa o metadataCache). */
+	private readonly resolverLink: ResolverLink = (link, origem) => this.storage.resolverLink(link, origem);
 
 	constructor(deps: DepsMotor) {
 		this.storage = new ArmazenamentoSerial(deps.storage);
@@ -302,7 +305,7 @@ export class MotorEstudo {
 	async lerNota(caminho: string, dificuldadeSessao?: Dificuldade | null): Promise<NotaEstudo | null> {
 		const fm = await this.storage.readFrontMatter(caminho);
 		if (fm === null) return null;
-		return resolverNota(caminho, fm, this._dados.regrasPasta, this.hoje(), dificuldadeSessao);
+		return resolverNota(caminho, fm, this._dados.regrasPasta, this.hoje(), dificuldadeSessao, this.resolverLink);
 	}
 
 	/**
@@ -321,7 +324,7 @@ export class MotorEstudo {
 					try {
 						const fm = await this.storage.readFrontMatter(caminho);
 						if (fm === null) return null;
-						const nota = resolverNota(caminho, fm, this._dados.regrasPasta, hoje);
+						const nota = resolverNota(caminho, fm, this._dados.regrasPasta, hoje, null, this.resolverLink);
 						return nota.origemMateria === "frontmatter" ? nota : null;
 					} catch (erro) {
 						console.error(`Study RPG: falha ao ler "${caminho}"`, erro);
@@ -497,10 +500,19 @@ export class MotorEstudo {
 		});
 	}
 
+	/**
+	 * Grava os campos da transação numa nota. Duas proteções:
+	 *  - `ultima_avaliacao_decaimento` só é zerada quando a transação REGISTRA estudo (muda `ultima_revisao`). Numa
+	 *    Prova reprovada (nível e revisão mantidos), zerá-la liberaria um 2º decaimento por abandono no mesmo dia;
+	 *  - `expectedUltimaRevisao === null` ("mantém inalterada" em nota legada) nunca apaga um valor que o usuário
+	 *    escreveu, mesmo que não seja uma data válida: só grava `null` onde já não havia nada.
+	 */
 	private escreverCamposDaTransacao(fm: Record<string, unknown>, nota: NotaEsperada, sessionId: string): void {
+		const registraEstudo = !mesmaRevisao(fm.ultima_revisao, nota.expectedUltimaRevisao);
 		fm.nivel_dominio = nota.expectedNivelDominio;
-		fm.ultima_revisao = nota.expectedUltimaRevisao;
-		fm.ultima_avaliacao_decaimento = null;
+		if (nota.expectedUltimaRevisao !== null) fm.ultima_revisao = nota.expectedUltimaRevisao;
+		else if (valorVazio(fm.ultima_revisao)) fm.ultima_revisao = null;
+		if (registraEstudo) fm.ultima_avaliacao_decaimento = null;
 		fm.ultima_sessao_id = sessionId;
 	}
 
@@ -643,6 +655,9 @@ export class MotorEstudo {
 			await this.gravarDados();
 		} catch (erro) {
 			this._dados.transacoesPendentes = this._dados.transacoesPendentes.filter((t) => t.sessionId !== sessionId);
+			// Outro save (ex.: configurações) pode ter levado o `pending` ao disco enquanto este falhava: tenta gravar a
+			// remoção para que a reconciliação do próximo início não aplique uma sessão que o usuário viu falhar.
+			void this.storage.saveData(this._dados).catch(() => undefined);
 			return this.falha(
 				"falha-persistencia",
 				`Study RPG: não foi possível gravar o data.json (${descreverErro(erro)}). Nada foi alterado.`,
@@ -703,9 +718,14 @@ export class MotorEstudo {
 		if (aprovado) {
 			for (const caminho of nota.prerequisitos) {
 				if (caminho === nota.path) continue;
-				if ((await this.storage.fileExists(caminho)) === false) continue; // ausente: não é promovido
-				const fm = await this.storage.readFrontMatter(caminho);
-				if (fm !== null && clampNivelDominio(fm.nivel_dominio) < NIVEL_DOMINADO) promovidos.push(caminho);
+				try {
+					if ((await this.storage.fileExists(caminho)) === false) continue; // ausente: não é promovido
+					const fm = await this.storage.readFrontMatter(caminho);
+					if (fm !== null && clampNivelDominio(fm.nivel_dominio) < NIVEL_DOMINADO) promovidos.push(caminho);
+				} catch (erro) {
+					// YAML quebrado num pré-requisito não pode custar a prova inteira: ele só não é promovido.
+					console.error(`Study RPG: pré-requisito "${caminho}" ilegível — não será promovido`, erro);
+				}
 			}
 		}
 		const alvoPromovido = aprovado && nota.nivelDominio < NIVEL_DOMINADO;
@@ -964,7 +984,7 @@ export class MotorEstudo {
 				return { ok: false, mensagem: "O pré-requisito existe no vault; mova ou edite a nota manualmente." };
 			}
 			await this.storage.processFrontMatter(notePath, (fm) => {
-				fm.prerequisitos = removerPrerequisitoDaLista(fm.prerequisitos, alvo);
+				fm.prerequisitos = removerPrerequisitoDaLista(fm.prerequisitos, alvo, this.resolverLink, normalizarCaminho(notePath));
 			});
 		} catch (erro) {
 			return { ok: false, mensagem: `Não foi possível remover o pré-requisito (${descreverErro(erro)}).` };
