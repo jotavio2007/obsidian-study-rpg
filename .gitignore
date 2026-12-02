@@ -1,0 +1,16 @@
+# Dependências
+node_modules/
+
+# Artefatos de build (publicados pelo workflow de release, nunca versionados)
+main.js
+.test-dist/
+
+# Dados locais do plugin (podem conter chaves de API)
+data.json
+data.json.invalid.*
+
+# Ruído de editores / sistema
+.DS_Store
+*.log
+.vscode/
+.idea/

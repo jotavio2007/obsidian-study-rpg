@@ -1,0 +1,837 @@
+/*
+ * Study RPG — estilos (mobile-first, Android).
+ *  - Alvos de toque mínimos de 44px × 44px em TODO controle interativo.
+ *  - Respeita env(safe-area-inset-*) e layouts estreitos (tela dividida a 50% no Android).
+ *  - Usa apenas variáveis de tema do Obsidian (claro/escuro automaticamente).
+ */
+
+/* ------------------------------ Contêiner raiz ---------------------------- */
+
+.srpg-view {
+	padding: 0;
+}
+
+.srpg {
+	--srpg-toque: 44px;
+	--srpg-raio: 10px;
+	--srpg-gap: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: var(--srpg-gap);
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 760px;
+	min-width: 0;
+	margin: 0 auto;
+	padding: 8px;
+	padding-left: max(8px, env(safe-area-inset-left));
+	padding-right: max(8px, env(safe-area-inset-right));
+	padding-top: max(8px, env(safe-area-inset-top));
+	padding-bottom: max(24px, env(safe-area-inset-bottom));
+	overflow-wrap: anywhere;
+}
+
+.srpg *,
+.srpg *::before,
+.srpg *::after {
+	box-sizing: border-box;
+}
+
+.srpg-avisos,
+.srpg-secao {
+	display: flex;
+	flex-direction: column;
+	gap: var(--srpg-gap);
+	min-width: 0;
+}
+
+/* --------------------------------- Cartões -------------------------------- */
+
+.srpg-card {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+	padding: 12px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--srpg-raio);
+	background: var(--background-secondary);
+}
+
+.srpg-card--vazio {
+	border-style: dashed;
+	text-align: center;
+	align-items: stretch;
+}
+
+.srpg-titulo {
+	margin: 0;
+	font-size: var(--font-ui-medium);
+	font-weight: var(--font-semibold);
+	line-height: 1.3;
+}
+
+.srpg-titulo--nota {
+	flex: 1 1 140px;
+	min-width: 0;
+}
+
+.srpg-subtitulo {
+	margin: 6px 0 0;
+	font-size: var(--font-ui-small);
+	font-weight: var(--font-semibold);
+	color: var(--text-muted);
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+
+.srpg-rotulo {
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+}
+
+.srpg-dica {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	line-height: 1.4;
+}
+
+.srpg-vazio {
+	padding: 16px 8px;
+	text-align: center;
+}
+
+/* ---------------------------------- Linhas -------------------------------- */
+
+.srpg-linha {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+
+.srpg-linha--entre {
+	justify-content: space-between;
+	flex-wrap: wrap; /* em telas muito estreitas o 2º item desce em vez de espremer o 1º */
+}
+
+.srpg-linha--quebra {
+	flex-wrap: wrap;
+}
+
+/* -------------------------------- Cabeçalho ------------------------------- */
+
+.srpg-cabecalho {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px;
+	border-radius: var(--srpg-raio);
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+}
+
+.srpg-nivel {
+	font-size: var(--font-ui-large);
+	font-weight: var(--font-bold);
+	white-space: nowrap;
+}
+
+.srpg-xp {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	text-align: right;
+}
+
+.srpg-folga {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	margin-left: auto;
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+}
+
+/* ---------------------------------- Chips --------------------------------- */
+
+.srpg-chip {
+	display: inline-flex;
+	align-items: center;
+	min-height: 28px;
+	padding: 2px 10px;
+	border-radius: 999px;
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+	white-space: nowrap;
+}
+
+.srpg-chip--pequeno {
+	min-height: 22px;
+	padding: 0 8px;
+	font-size: var(--font-ui-smaller);
+}
+
+.srpg-chip--materia {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.srpg-chip--ok {
+	background: var(--background-modifier-success);
+	color: var(--text-on-accent);
+}
+
+.srpg-chip--aviso {
+	background: var(--background-modifier-error);
+	color: var(--text-on-accent);
+}
+
+/* ---------------------------------- Barras -------------------------------- */
+
+.srpg-barra {
+	width: 100%;
+	height: 10px;
+	overflow: hidden;
+	border-radius: 999px;
+	background: var(--background-modifier-border);
+}
+
+.srpg-barra__fill {
+	width: var(--srpg-pct, 0%);
+	height: 100%;
+	border-radius: inherit;
+	background: var(--interactive-accent);
+	transition: width 0.3s ease;
+}
+
+.srpg-barra__fill--xp {
+	background: var(--interactive-accent);
+}
+
+.srpg-barra__fill--alto {
+	background: var(--color-green, #3bb273);
+}
+
+.srpg-barra__fill--medio {
+	background: var(--color-yellow, #e0a82e);
+}
+
+.srpg-barra__fill--baixo {
+	background: var(--color-red, #e5484d);
+}
+
+.srpg-hp {
+	font-weight: var(--font-bold);
+}
+
+.srpg-hp--alto {
+	color: var(--color-green, #3bb273);
+}
+
+.srpg-hp--medio {
+	color: var(--color-yellow, #e0a82e);
+}
+
+.srpg-hp--baixo {
+	color: var(--color-red, #e5484d);
+}
+
+.srpg-pontos {
+	display: inline-flex;
+	gap: 6px;
+}
+
+.srpg-ponto {
+	width: 12px;
+	height: 12px;
+	border-radius: 50%;
+	border: 2px solid var(--background-modifier-border);
+}
+
+.srpg-ponto--cheio {
+	background: var(--interactive-accent);
+	border-color: var(--interactive-accent);
+}
+
+/* ------------------------- Controles (alvos de toque ≥ 44px) --------------- */
+
+.srpg-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	min-width: 44px;
+	min-height: 44px;
+	height: auto;
+	padding: 8px 16px;
+	font-size: var(--font-ui-medium);
+	line-height: 1.25;
+	white-space: normal;
+	text-align: center;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.srpg-btn[disabled] {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.srpg-btn--bloco {
+	width: 100%;
+}
+
+/* "Pequeno" reduz só o texto/espaçamento: a área de toque continua ≥ 44px. */
+.srpg-btn--pequeno {
+	min-width: 44px;
+	min-height: 44px;
+	padding: 0 12px;
+	font-size: var(--font-ui-small);
+	white-space: nowrap;
+	overflow-wrap: normal;
+}
+
+.srpg-btn--icone {
+	min-width: 44px;
+	min-height: 44px;
+	padding: 0;
+	font-size: var(--font-ui-large);
+}
+
+.srpg-btn--sessao {
+	flex-direction: column;
+	gap: 2px;
+	min-height: 56px;
+}
+
+.srpg-btn__titulo {
+	font-weight: var(--font-semibold);
+}
+
+.srpg-btn__xp {
+	font-size: var(--font-ui-smaller);
+	opacity: 0.85;
+}
+
+.srpg-select {
+	min-width: 44px;
+	min-height: 44px;
+	max-width: 100%;
+	font-size: var(--font-ui-medium);
+	touch-action: manipulation;
+}
+
+.srpg-input {
+	width: 100%;
+	min-width: 44px;
+	min-height: 44px;
+	font-size: 16px; /* evita zoom automático ao focar no mobile */
+}
+
+.srpg-textarea {
+	width: 100%;
+	min-height: 160px;
+	padding: 10px 12px;
+	font-size: 16px;
+	line-height: 1.45;
+	resize: vertical;
+}
+
+.srpg-linha-clicavel {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	gap: 6px;
+	width: 100%;
+	min-width: 44px;
+	min-height: 44px;
+	height: auto;
+	padding: 8px 6px;
+	border: 0;
+	background: transparent;
+	box-shadow: none;
+	text-align: left;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.srpg-linha-clicavel:hover {
+	background: var(--background-modifier-hover);
+}
+
+/* ---------------------------------- Grades -------------------------------- */
+
+.srpg-grade {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+	gap: 8px;
+}
+
+/* Os 4 botões de sessão ficam em 2 colunas (menos rolagem no celular); 1 coluna só em telas minúsculas. */
+.srpg-grade--sessoes {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* --------------------------------- Missões -------------------------------- */
+
+.srpg-missoes,
+.srpg-fila,
+.srpg-lista {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.srpg-lista {
+	padding-left: 18px;
+	list-style: disc;
+}
+
+.srpg-missao {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 6px 0;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.srpg-missao:last-child {
+	border-bottom: 0;
+}
+
+.srpg-missao__icone {
+	font-size: var(--font-ui-large);
+	line-height: 1.2;
+}
+
+.srpg-missao__texto {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.srpg-missao__nome {
+	font-weight: var(--font-semibold);
+}
+
+.srpg-missao--ok .srpg-missao__nome {
+	text-decoration: line-through;
+	opacity: 0.7;
+}
+
+.srpg-bonus {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 10px 12px;
+	border-radius: var(--srpg-raio);
+	background: var(--background-modifier-hover);
+}
+
+.srpg-bonus--ok {
+	background: var(--background-modifier-success);
+	color: var(--text-on-accent);
+}
+
+/* ------------------------------ Fila de Revisão --------------------------- */
+
+.srpg-fila__item {
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.srpg-fila__item:last-child {
+	border-bottom: 0;
+}
+
+.srpg-fila__nome {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+
+.srpg-fila__titulo {
+	font-weight: var(--font-semibold);
+	min-width: 0;
+}
+
+.srpg-fila__meta {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.srpg-fila__hp {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+/* ---------------------------------- Avisos -------------------------------- */
+
+.srpg-aviso {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	padding: 10px 12px;
+	border: 1px solid var(--background-modifier-error);
+	border-radius: var(--srpg-raio);
+	background: var(--background-modifier-error-hover, var(--background-secondary));
+	font-size: var(--font-ui-small);
+}
+
+.srpg-aviso--leve {
+	border-color: var(--background-modifier-border);
+	background: transparent;
+}
+
+.srpg-erro {
+	margin-top: 6px;
+	color: var(--text-error);
+	font-size: var(--font-ui-small);
+}
+
+/* ------------------------------ Desafio com IA ---------------------------- */
+
+.srpg-spinner-caixa {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 10px;
+	padding: 16px 8px;
+	text-align: center;
+}
+
+.srpg-spinner {
+	width: 32px;
+	height: 32px;
+	border: 4px solid var(--background-modifier-border);
+	border-top-color: var(--interactive-accent);
+	border-radius: 50%;
+	animation: srpg-giro 0.9s linear infinite;
+}
+
+@keyframes srpg-giro {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.srpg-spinner {
+		animation-duration: 3s;
+	}
+
+	.srpg-barra__fill {
+		transition: none;
+	}
+}
+
+.srpg-spinner-texto {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.srpg-pergunta {
+	margin: 4px 0;
+	font-size: var(--font-ui-medium);
+	line-height: 1.45;
+}
+
+.srpg-opcoes {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.srpg-opcao {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	width: 100%;
+	min-width: 44px;
+	min-height: 44px;
+	height: auto;
+	padding: 10px 12px;
+	text-align: left;
+	white-space: normal;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.srpg-opcao[disabled] {
+	cursor: default;
+}
+
+.srpg-opcao__letra {
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	border-radius: 50%;
+	background: var(--background-modifier-hover);
+	font-weight: var(--font-semibold);
+	font-size: var(--font-ui-small);
+}
+
+.srpg-opcao__texto {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.srpg-opcao--certa {
+	border-color: var(--color-green, #3bb273);
+	background: var(--background-modifier-success);
+	color: var(--text-on-accent);
+}
+
+.srpg-opcao--errada {
+	border-color: var(--color-red, #e5484d);
+	background: var(--background-modifier-error);
+	color: var(--text-on-accent);
+}
+
+.srpg-feedback {
+	padding: 10px 12px;
+	border-radius: var(--srpg-raio);
+	background: var(--background-modifier-hover);
+}
+
+.srpg-feedback p {
+	margin: 6px 0 0;
+}
+
+.srpg-feedback--certa {
+	border-left: 4px solid var(--color-green, #3bb273);
+}
+
+.srpg-feedback--errada {
+	border-left: 4px solid var(--color-red, #e5484d);
+}
+
+/* ----------------------------------- Abas --------------------------------- */
+
+.srpg-abas {
+	display: flex;
+	gap: 6px;
+	padding: 4px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--srpg-raio);
+	background: var(--background-secondary);
+}
+
+.srpg-aba {
+	flex: 1 1 0;
+	min-width: 44px;
+	min-height: 44px;
+	height: auto;
+	border: 0;
+	border-radius: calc(var(--srpg-raio) - 2px);
+	background: transparent;
+	box-shadow: none;
+	color: var(--text-muted);
+	font-size: var(--font-ui-medium);
+	font-weight: var(--font-semibold);
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.srpg-aba--ativa {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.srpg-aba-corpo {
+	display: flex;
+	flex-direction: column;
+	gap: var(--srpg-gap);
+	min-width: 0;
+}
+
+/* ------------------------------ Mapa (Fase 2) ------------------------------ */
+
+.srpg-grupo {
+	padding: 0 12px 8px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--srpg-raio);
+	background: var(--background-secondary);
+}
+
+.srpg-grupo__resumo {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-height: 44px;
+	font-weight: var(--font-semibold);
+	cursor: pointer;
+}
+
+.srpg-grupo__titulo {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.srpg-mapa {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	margin: 8px 0 0;
+	padding: 0;
+	list-style: none;
+}
+
+.srpg-mapa__item {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 8px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--srpg-raio);
+	background: var(--background-primary);
+}
+
+.srpg-prereqs {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin: 0;
+	padding: 0 0 0 4px;
+	list-style: none;
+}
+
+.srpg-prereq {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 8px;
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+}
+
+.srpg-prereq__nome {
+	min-width: 0;
+}
+
+.srpg-prereq--pendente .srpg-prereq__nome {
+	color: var(--text-normal);
+}
+
+.srpg-prereq--ausente .srpg-prereq__nome {
+	text-decoration: line-through;
+}
+
+/* --------------------------------- Modal ---------------------------------- */
+
+.srpg-modal {
+	padding-bottom: max(8px, env(safe-area-inset-bottom));
+}
+
+.srpg-modal__nota {
+	margin: 0 0 8px;
+	font-weight: var(--font-semibold);
+	color: var(--text-muted);
+}
+
+.srpg-modal__rodape {
+	justify-content: flex-end;
+	gap: 8px;
+}
+
+/* ------------------------------- Configurações ---------------------------- */
+
+.srpg-settings {
+	padding-bottom: max(16px, env(safe-area-inset-bottom));
+}
+
+.srpg-provedor {
+	margin: 8px 0;
+	padding: 0 12px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--srpg-raio, 10px);
+}
+
+.srpg-provedor[open] {
+	padding-bottom: 8px;
+}
+
+.srpg-provedor__resumo {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	min-height: 44px;
+	cursor: pointer;
+}
+
+.srpg-provedor__titulo {
+	flex: 1 1 160px;
+	min-width: 0;
+	font-weight: var(--font-semibold);
+}
+
+.srpg-provedor__status {
+	margin: 4px 0 8px;
+}
+
+.srpg-provedor__acoes .setting-item-control {
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.srpg-settings .setting-item-control .srpg-input {
+	min-width: 0;
+}
+
+/* ----------------------- Tela dividida / telas estreitas ------------------- */
+
+@media (max-width: 520px) {
+	.srpg {
+		padding: 6px;
+		padding-left: max(6px, env(safe-area-inset-left));
+		padding-right: max(6px, env(safe-area-inset-right));
+		--srpg-gap: 10px;
+	}
+
+	.srpg-card,
+	.srpg-cabecalho {
+		padding: 10px;
+	}
+
+	.srpg-folga {
+		margin-left: 0;
+	}
+
+	.srpg-grade {
+		grid-template-columns: 1fr;
+	}
+
+	.srpg-grade--sessoes {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.srpg-settings .setting-item,
+	.srpg-modal .setting-item {
+		flex-direction: column;
+		align-items: stretch;
+		gap: 8px;
+	}
+
+	.srpg-settings .setting-item-control,
+	.srpg-modal .setting-item-control {
+		justify-content: flex-start;
+		flex-wrap: wrap;
+		width: 100%;
+	}
+}
+
+@media (max-width: 280px) {
+	.srpg-grade--sessoes {
+		grid-template-columns: 1fr;
+	}
+}
