@@ -23,7 +23,7 @@ import {
 	textoStreak,
 } from "./apresentacao";
 import type { ContextoUI } from "./contexto";
-import type { SessaoConcluida } from "./engine";
+import type { SessaoConcluida } from "./motor";
 import { removerFrontMatter } from "./frontmatter";
 import type { ItemMapa, Mapa, PrerequisitoMapa } from "./mapa";
 import { ESCUDOS_MAXIMOS, NIVEL_DOMINIO_MAXIMO, resetarMissoesSeNecessario, todasMissoesConcluidas, type NomeMissao } from "./math";

@@ -6,7 +6,8 @@
  * Assim a lógica roda em Node 22 nos testes (`npm test`) com adaptadores em memória.
  */
 
-export const SCHEMA_VERSION = 1;
+/** v1 = v1.1.1 · v2 = v1.2.0 (motor Kumon-Feynman: `kumonFeynman`, `moduloProgress`, `outbox`, `recompensasAplicadasIds`). */
+export const SCHEMA_VERSION = 2;
 export const MAX_SESSOES_PROCESSADAS = 100;
 
 export type Dificuldade = "facil" | "media" | "dificil";
@@ -93,6 +94,18 @@ export interface DadosPlugin {
 	provedoresIA: ProvedorIA[];
 	dataResetProvedores: string | null;
 	materias: Record<string, { xp: number }>;
+	/** Feature flag do motor pedagógico (DELTA_SPEC §4): `"v2"` = Tutor Kumon-Feynman (padrão) · `"v1"` = fluxo clássico. */
+	srpg_motor: MotorPedagogico;
+	/** Sessão Kumon-Feynman por nota (`notaPath`). */
+	kumonFeynman: Record<string, KumonFeynmanSaveState>;
+	/** Progresso/Gate por módulo (`materiaModulo`). */
+	moduloProgress: Record<string, ModuloProgressState>;
+	/** Outbox global: ÚNICA fonte de autoridade para efeitos externos (DELTA_SPEC §1.2). */
+	outbox: PendingEffect[];
+	/** Chaves compostas de recompensas já aplicadas no destino (idempotência, DELTA_SPEC §3.5 e §6.1.4). */
+	recompensasAplicadasIds: string[];
+	/** HP percentual Kumon-Feynman por nota (destino de `APLICAR_RECOMPENSA { campo: "hpPercentual" }`). */
+	hpKumonFeynman: Record<string, number>;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -129,6 +142,12 @@ export interface StorageAdapter {
 	 * da nota `origem`; `null` se não houver destino. Opcional: sem ele, vale o caminho literal.
 	 */
 	resolverLink?(link: string, origem: string): string | null;
+	/**
+	 * Verificação REAL de um embed (`![[imagem.png]]`, DELTA_SPEC §3.6): resolve via
+	 * `app.metadataCache.getFirstLinkpathDest(linkpath, notaPath)` e confirma com
+	 * `app.vault.getAbstractFileByPath(dest.path) instanceof TFile`. Devolve o caminho confirmado ou `null`.
+	 */
+	resolverEmbed?(linkpath: string, notaPath: string): string | null;
 }
 
 /**
@@ -157,3 +176,407 @@ export interface HttpClient {
 }
 
 export type Notificar = (mensagem: string) => void;
+
+/* ========================================================================== */
+/* Motor pedagógico Tutor Kumon-Feynman (v1.2.0 — DELTA_SPEC §2.2)             */
+/* ========================================================================== */
+
+export type MotorPedagogico = "v1" | "v2";
+
+export type StatusValidacao = "Pendente" | "OK" | "Reteste";
+export type ModoPedagogico = "EXATAS_PROCEDURAL" | "TEXTO_DENSO_INTERPRETACAO" | "MANUAL_OFFLINE";
+export type MotivoReteste = "PRE_EXECUCAO" | "MECANICA" | "FRONTEIRA" | "CONCEITO" | "INTERCALADO_ORIGEM" | "GATE_MODULO";
+
+export type FaseSessao = "DIAGNOSTICO" | "PONTE_INTUITIVA" | "N1" | "N2" | "N3" | "FEYNMAN" | "AGUARDANDO_RETESTE" | "CONCLUIDO";
+
+export type FaseGateModulo = "INATIVO" | "MODULO_CACA_ERRO" | "MODULO_SIMULADO" | "APROVADO" | "REPROVADO";
+
+export type StatusResolucaoItem =
+	| "PENDENTE"
+	| "INDEPENDENTE" // Pontua (1)
+	| "APOS_DICA" // Não pontua (0), avança slot
+	| "APOS_EXEMPLO" // Não pontua (0), avança slot
+	| "APOS_COCONSTRUCAO" // Não pontua (0), dispara substituto no slot
+	| "SUBSTITUTO_OK" // Substituto resolvido sem dicas: pontua (1)
+	| "SUBSTITUTO_APOS_AJUDA" // Substituto resolvido após dica/exemplo: não pontua (0), avança slot
+	| "ESGOTADO_RETESTE"; // Substituto falhou 3x: não pontua (0), avança slot
+
+export interface CandidataIntercalacao {
+	notaPath: string;
+	retesteAtivo: boolean;
+	ultimaAtualizacao?: string;
+}
+
+export type RecompensaPayload =
+	| { campo: "srpg_dominio"; notaPath: string; valorFinal: number }
+	| { campo: "xp"; xpDelta: number }
+	| { campo: "hpPercentual"; hpAlvoPercentual: 0 | 50 | 100 };
+
+export type FrontmatterUpdatePayload = {
+	notaPath: string;
+	srpg_dominio?: number;
+	srpg_mecanica?: StatusValidacao;
+	srpg_conceito?: StatusValidacao;
+	srpg_bloco?: number;
+};
+
+/** Item de bateria como a IA o gera (`gerarBateria`, DELTA_SPEC §5 item 4). */
+export interface ItemBateriaGerado {
+	enunciado: string;
+	origem: "ATUAL" | "INTERCALADO" | "FRONTEIRA";
+	notaOrigemPath: string;
+	gabaritoInterno: string;
+}
+
+export interface QuestaoSimuladoModulo {
+	enunciado: string;
+	notaOrigemPath: string;
+	gabaritoInterno: string;
+}
+
+export interface ResultadoQuestaoSimulado {
+	indice: number;
+	correta: boolean;
+	notaOrigemPath: string;
+	explicacao: string;
+}
+
+export type ChamadaIAPayload =
+	| { operacao: "gerarDiagnostico"; sessionId: string; args: { notaPath: string; textoNota: string } }
+	| {
+			operacao: "avaliarDiagnostico";
+			sessionId: string;
+			args: { notaPath: string; textoNota: string; questoes: QuestaoDiagnostico[]; respostas: [string, string] };
+	  }
+	| { operacao: "gerarPonteIntuitiva"; sessionId: string; args: { notaPath: string; textoNota: string; modo: ModoPedagogico } }
+	| {
+			operacao: "gerarBateria";
+			sessionId: string;
+			args: {
+				notaPath: string;
+				nivel: 1 | 2 | 3;
+				textoNota: string;
+				slotsIntercalados: Array<{ slotIndex: number; notaOrigemPath: string }>;
+				incluirFronteira: boolean;
+				modo: ModoPedagogico;
+			};
+	  }
+	| { operacao: "avaliarPreExecucao"; sessionId: string; args: { notaPath: string; nivel: 2 | 3; texto: string; textoNota: string } }
+	| {
+			operacao: "avaliarRespostaItem";
+			sessionId: string;
+			args: { notaPath: string; slotIndex: number; item: ItemBateria; resposta: string; textoNota: string };
+	  }
+	| {
+			operacao: "gerarItemSubstituto";
+			sessionId: string;
+			args: { notaPath: string; slotIndex: number; itemOriginal: HistoricoItemOriginal; textoNota: string };
+	  }
+	| {
+			operacao: "avaliarFeynman";
+			sessionId: string;
+			args: { notaPath: string; indice: 1 | 2 | 3; pergunta: string; resposta: string; textoNota: string };
+	  }
+	| {
+			operacao: "gerarVariacaoFeynman";
+			sessionId: string;
+			args: { notaPath: string; indice: 1 | 2 | 3; perguntaOriginal: string; textoNota: string };
+	  }
+	| {
+			operacao: "gerarGateModulo";
+			gateCycleId: string;
+			args: {
+				materiaModulo: string;
+				notasModulo: Array<{ path: string; texto: string }>;
+				hashesExcluidos: string[];
+				permitirReutilizacao?: boolean;
+			};
+	  }
+	| {
+			operacao: "avaliarCacaErro";
+			gateCycleId: string;
+			args: { materiaModulo: string; textoComErro: string; explicacaoGabarito: string; resposta: string };
+	  }
+	| {
+			operacao: "avaliarSimuladoModulo";
+			gateCycleId: string;
+			args: { materiaModulo: string; questoes: QuestaoSimuladoModulo[]; respostas: string[] };
+	  };
+
+export type OperacaoIA = ChamadaIAPayload["operacao"];
+
+export type EscopoEfeito = `SESSION:${string}` | `MODULE:${string}` | "GLOBAL";
+export type StatusEfeito = "PENDENTE" | "CONCLUIDO" | "FALHOU";
+
+export type PendingEffect =
+	| {
+			effectId: string;
+			scope: EscopoEfeito;
+			tipo: "CHAMAR_IA";
+			payload: ChamadaIAPayload;
+			status: StatusEfeito;
+			tentativasTecnicas: number; // Cap: 3
+	  }
+	| {
+			effectId: string;
+			scope: EscopoEfeito;
+			tipo: "ATUALIZAR_FRONTMATTER";
+			payload: FrontmatterUpdatePayload;
+			status: StatusEfeito;
+			tentativasTecnicas: number; // Cap: 3
+	  }
+	| {
+			effectId: string;
+			scope: EscopoEfeito;
+			tipo: "APLICAR_RECOMPENSA";
+			payload: RecompensaPayload;
+			status: StatusEfeito;
+			tentativasTecnicas: number; // Cap: 3
+			recompensaChave: string;
+	  };
+
+/** Comandos DECLARATIVOS para o controller — nunca uma cópia executável de `PendingEffect` (DELTA_SPEC §1.2). */
+export type EngineEffect =
+	| { tipo: "PERSISTIR_ESTADO" }
+	| { tipo: "PROCESSAR_OUTBOX" }
+	| { tipo: "EXIBIR_ERRO_TECNICO"; mensagem: string; acaoPrimaria: "RETENTAR"; effectId?: string };
+
+export interface EngineContext {
+	recompensasAplicadasIds: string[];
+}
+
+export type MotivoFalhaTecnica = "REDE" | "SCHEMA" | "TIMEOUT";
+
+/**
+ * Ações do motor (DELTA_SPEC §2.2). Extensão necessária e documentada: `BATERIA_GERADA` — a DELTA_SPEC define o
+ * contrato `gerarBateria` (§5 item 4) e o efeito `CHAMAR_IA: gerarBateria`, mas nenhuma action de retorno que
+ * leve os itens gerados ao estado; sem ela `bateriaAtual` nunca poderia ser preenchida.
+ */
+export type EngineAction =
+	| {
+			tipo: "INICIAR_BLOCO";
+			notaPath: string;
+			materiaModulo: string;
+			blocoNumero: number;
+			dominioFrontmatter: number;
+			modoForcado?: ModoPedagogico;
+			textoNota: string;
+			candidatasIntercalacao: CandidataIntercalacao[];
+	  }
+	| { tipo: "DIAGNOSTICO_GERADO"; effectId: string; sessionId: string; questoes: [QuestaoDiagnostico, QuestaoDiagnostico] }
+	| { tipo: "SUBMETER_DIAGNOSTICO"; respostas: [string, string] }
+	| { tipo: "RESULTADO_DIAGNOSTICO"; effectId: string; sessionId: string; avaliacoes: [boolean, boolean] }
+	| { tipo: "PONTE_GERADA"; effectId: string; sessionId: string; ponte: PonteIntuitivaState }
+	| { tipo: "SUBMETER_MICROCHECK_PONTE"; indiceEscolhido: 0 | 1 | 2 }
+	| { tipo: "CONCLUIR_PONTE"; candidatasIntercalacao: CandidataIntercalacao[] }
+	| { tipo: "BATERIA_GERADA"; effectId: string; sessionId: string; nivel: 1 | 2 | 3; itens: ItemBateriaGerado[] }
+	| { tipo: "SUBMETER_PRE_EXECUCAO"; nivel: 2 | 3; texto: string }
+	| {
+			tipo: "RESULTADO_PRE_EXECUCAO";
+			effectId: string;
+			sessionId: string;
+			nivel: 2 | 3;
+			aprovada: boolean;
+			feedback: string;
+			exemploModelo: string;
+	  }
+	| { tipo: "PEDIR_DICA_SLOT" }
+	| { tipo: "SUBMETER_RESPOSTA_ITEM"; resposta: string }
+	| {
+			tipo: "RESULTADO_AVALIACAO_ITEM";
+			effectId: string;
+			sessionId: string;
+			slotIndex: number;
+			correta: boolean;
+			feedback: string;
+			microDica?: string;
+			exemploParalelo?: string;
+			coConstrucaoPassos?: string[];
+			lacuna?: string;
+	  }
+	| { tipo: "ITEM_SUBSTITUTO_GERADO"; effectId: string; sessionId: string; slotIndex: number; enunciado: string; gabaritoInterno: string }
+	| { tipo: "SUBMETER_FEYNMAN"; indice: 1 | 2 | 3; resposta: string }
+	| {
+			tipo: "RESULTADO_FEYNMAN";
+			effectId: string;
+			sessionId: string;
+			indice: 1 | 2 | 3;
+			aprovado: boolean;
+			notaCausal: number;
+			lacunaDetectada: string;
+			feedbackTutor: string;
+			respostaModelo: string;
+	  }
+	| { tipo: "INICIAR_RECUPERACAO"; candidatasIntercalacao: CandidataIntercalacao[] }
+	| { tipo: "VARIACAO_FEYNMAN_GERADA"; effectId: string; sessionId: string; indice: 1 | 2 | 3; perguntaVariacao: string; respostaModelo: string }
+	| {
+			tipo: "GATE_GERADO";
+			effectId: string;
+			gateCycleId: string;
+			cacaErro: { textoComErro: string; explicacaoGabarito: string };
+			simulado: QuestaoSimuladoModulo[];
+	  }
+	| { tipo: "SUBMETER_CACA_ERRO"; resposta: string }
+	| {
+			tipo: "RESULTADO_CACA_ERRO";
+			effectId: string;
+			gateCycleId: string;
+			identificouErro: boolean;
+			explicouCausa: boolean;
+			apresentouCorrecao: boolean;
+			feedback: string;
+	  }
+	| { tipo: "SUBMETER_SIMULADO_MODULO"; respostas: string[] }
+	| { tipo: "RESULTADO_SIMULADO_MODULO"; effectId: string; gateCycleId: string; resultadosSimulado: ResultadoQuestaoSimulado[] }
+	| {
+			tipo: "AVALIAR_PROVA_PROFICIENCIA";
+			effectId: string;
+			proficiencySessionId: string;
+			notasElegiveis: Array<{ notaPath: string; dominioAtual: number }>;
+			distribuicao: Array<{ questaoIndex: number; notaPath: string }>;
+			resultados: Array<{ questaoIndex: number; notaOrigemPath: string; correta: boolean }>;
+	  }
+	| { tipo: "RETENTAR_EFEITO"; effectId: string }
+	| { tipo: "EFEITO_CONCLUIDO"; effectId: string }
+	| { tipo: "EFEITO_FALHOU"; effectId: string; motivo: MotivoFalhaTecnica; mensagem: string };
+
+export type TipoAcao = EngineAction["tipo"];
+
+export interface QuestaoDiagnostico {
+	id: string;
+	nivel: 1 | 2;
+	enunciado: string;
+	gabaritoInterno: string;
+	respostaUsuario?: string;
+	correta?: boolean;
+}
+
+export interface PonteIntuitivaState {
+	analogia: string;
+	limitesRegra: string;
+	microCheck: {
+		pergunta: string;
+		opcoes: [string, string, string];
+		indiceCorreto: 0 | 1 | 2;
+		explicacao: string;
+	};
+	tentativas: number; // Cap: 2
+	concluida: boolean;
+	feedbackAtual: string;
+}
+
+export interface PreExecucaoRegistro {
+	texto: string;
+	aprovada: boolean;
+	tentativas: number; // Cap: 2
+	feedback: string;
+	/** Extensão (exibição): exemplo-modelo revelado na 2ª rejeição (§3.1 "Protocolo Pré-Execução"). */
+	exemploModelo?: string;
+}
+
+export interface HistoricoItemOriginal {
+	id: string;
+	enunciado: string;
+	tentativas: number;
+	historicoDicas: string[];
+	exemploParalelo?: string;
+	coConstrucaoPassos?: string[];
+	motivoSubstituicao: "3_FALHAS_MECANICA";
+}
+
+export interface ItemBateria {
+	slotIndex: number; // Posição fixa: 0..2 no N1; 0..4 no N2/N3
+	id: string;
+	enunciado: string;
+	origem: "ATUAL" | "INTERCALADO" | "FRONTEIRA";
+	notaOrigemPath: string;
+	tentativas: number; // Cap: 3 no original; +3 no substituto (cap: 1 substituto/slot)
+	statusResolucao: StatusResolucaoItem;
+	ehSubstituto: boolean;
+	historicoSubstituicoes: HistoricoItemOriginal[];
+	historicoDicas: string[];
+	exemploParalelo?: string;
+	coConstrucaoPassos?: string[];
+	/**
+	 * Extensão: gabarito interno devolvido por `gerarBateria`/`gerarItemSubstituto` (§5 itens 4 e 7). Guardado para
+	 * a avaliação semântica (`avaliarRespostaItem`); NUNCA exibido ao estudante antes da resolução.
+	 */
+	gabaritoInterno?: string;
+	/** Extensão (exibição): feedback da última avaliação deste item, gerado pela IA e mostrado como texto puro. */
+	ultimoFeedback?: string;
+}
+
+export interface PerguntaFeynmanState {
+	indice: 1 | 2 | 3;
+	pergunta: string;
+	tentativas: number; // Cap: 2 (resetado para 0 na Recuperação Direcionada)
+	aprovado: boolean;
+	respostaModelo?: string;
+	respostaModeloExibida: boolean;
+	feedbackAtual: string;
+}
+
+export interface SlotIntercalado {
+	slotIndex: number;
+	notaOrigemPath: string;
+}
+
+export interface KumonFeynmanSaveState {
+	sessionId: string; // generateId() na criação; regenerado apenas ao iniciar nova sessão após CONCLUIDO
+	notaPath: string;
+	materiaModulo: string;
+	blocoNumero: number;
+	dominioAtual: number; // 0..5; sincronizado via Math.max(dominioFrontmatter, dominioSalvo) e atualizado determinísticamente pelo motor
+	modo: ModoPedagogico;
+	faseAtual: FaseSessao;
+	pontoFacil: "N1" | "N2"; // Definido em RESULTADO_DIAGNOSTICO (ou default "N1") e imutável após CONCLUIR_PONTE
+	mecanica: StatusValidacao;
+	conceito: StatusValidacao;
+	retesteMotivos: MotivoReteste[];
+	ciclosRecuperacao: number; // Incrementado a cada início explícito de Recuperação Direcionada (sem cap)
+	bateriasExecutadas: { N1: number; N2: number; N3: number }; // Cap: 2 por nível
+	preExecucao: {
+		n2?: PreExecucaoRegistro;
+		n3?: PreExecucaoRegistro;
+	};
+	diagnosticoQuestoes: QuestaoDiagnostico[];
+	ponte: PonteIntuitivaState | null;
+	bateriaAtual: ItemBateria[] | null;
+	indiceSlotAtual: number;
+	feynmanPerguntas: PerguntaFeynmanState[];
+	lacunasDetectadas: string[];
+	ultimaAtualizacao: string; // ISO 8601
+	/**
+	 * Extensão: plano determinístico de intercalação (§3.2) calculado a partir das `candidatasIntercalacao` recebidas
+	 * em `INICIAR_BLOCO`/`CONCLUIR_PONTE`/`INICIAR_RECUPERACAO` e reutilizado nas baterias N2/N3 do ciclo (as actions
+	 * que disparam essas baterias não carregam candidatas).
+	 */
+	slotsIntercaladosPlanejados?: SlotIntercalado[];
+	/** Extensão (exibição): última mensagem determinística do motor (ex.: "Bateria N1 aprovada: 3/3."). */
+	mensagemFase?: string;
+}
+
+export interface ConteudoGateModulo {
+	cacaErro: { textoComErro: string; explicacaoGabarito: string };
+	simulado: QuestaoSimuladoModulo[];
+}
+
+export interface ModuloProgressState {
+	materiaModulo: string;
+	faseGate: FaseGateModulo;
+	blocosConcluidosDesdeUltimoGate: number; // Incrementa SOMENTE em CONCLUIDO; dispara Gate ao atingir 3
+	gateCycleId: string; // Gerado via generateId() quando contador atinge 3; preservado até o próximo ciclo que atingir 3
+	cacaErroAprovado: boolean;
+	tentativasCacaErro: number; // Cap: 2
+	tentativasGateSimulado: number; // Cap: 2
+	notasDosBlocos: string[];
+	hashesQuestoesUsadas: string[]; // FNV-1a 32-bit de "${notaOrigemPath}:${enunciadoNormalizado}" (cap FIFO: 2000)
+	/** Extensão: conteúdo gerado do Gate (caça-erro + simulado), persistido para sobreviver a reload. */
+	conteudoGate?: ConteudoGateModulo | null;
+	/** Extensão: nº de gerações do ciclo atual (1ª + 1 alternativa; depois `permitirReutilizacao: true`). */
+	geracoesGate?: number;
+	/** Extensão: último feedback do caça-erro (exibição). */
+	feedbackCacaErro?: string;
+	/** Extensão: resultados do último simulado avaliado (exibição). */
+	resultadosSimulado?: ResultadoQuestaoSimulado[];
+}

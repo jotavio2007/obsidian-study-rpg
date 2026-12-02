@@ -9,7 +9,13 @@ const AGORA = () => new Date(1_700_000_000_000);
 describe("Estado padrão (SPEC §2.1)", () => {
 	it("é exatamente o JSON do contrato", () => {
 		assert.deepEqual(dadosPadrao(), {
-			schemaVersion: 1,
+			srpg_motor: "v2",
+			kumonFeynman: {},
+			moduloProgress: {},
+			outbox: [],
+			recompensasAplicadasIds: [],
+			hpKumonFeynman: {},
+			schemaVersion: 2,
 			xpGeral: 0,
 			streakDias: 0,
 			ultimoEstudo: null,
@@ -59,14 +65,71 @@ describe("Estado padrão (SPEC §2.1)", () => {
 	});
 });
 
+describe("Migração v1.1.1 → schema 2 (DELTA_SPEC §4)", () => {
+	it("data.json v1 é migrado sem perder nada: recebe srpg_motor v2 e estruturas Kumon-Feynman vazias", async () => {
+		const storage = new MemoriaStorage();
+		const v1 = { ...dadosPadrao(), schemaVersion: 1, xpGeral: 420, streakDias: 9, materias: { fisica: { xp: 70 } } } as Record<string, unknown>;
+		for (const chave of ["srpg_motor", "kumonFeynman", "moduloProgress", "outbox", "recompensasAplicadasIds", "hpKumonFeynman"]) delete v1[chave];
+		storage.dadosBrutos = JSON.stringify(v1);
+		const r = await carregarDados(storage, { notify: () => undefined, agora: AGORA });
+		assert.equal(r.bloqueado, false);
+		assert.equal(r.dados.schemaVersion, 2);
+		assert.equal(r.dados.xpGeral, 420);
+		assert.equal(r.dados.streakDias, 9);
+		assert.deepEqual(r.dados.materias, { fisica: { xp: 70 } });
+		assert.equal(r.dados.srpg_motor, "v2");
+		assert.deepEqual(r.dados.kumonFeynman, {});
+		assert.deepEqual(r.dados.moduloProgress, {});
+		assert.deepEqual(r.dados.outbox, []);
+		assert.deepEqual(r.dados.recompensasAplicadasIds, []);
+		assert.equal(storage.contarChamadas("saveData"), 0, "carregar nunca grava");
+	});
+
+	it("schema 2: preserva sessão/outbox válidas, descarta malformadas e poda efeitos CONCLUIDO (chave → aplicadas)", async () => {
+		const storage = new MemoriaStorage();
+		const sessao = {
+			sessionId: "s1",
+			faseAtual: "N2",
+			materiaModulo: "F::M",
+			blocoNumero: 2,
+			dominioAtual: 9,
+			bateriasExecutadas: { N1: 1, N2: 1, N3: 0 },
+			preExecucao: { n2: { texto: "regra", aprovada: true, tentativas: 1, feedback: "ok" } },
+			bateriaAtual: null,
+			indiceSlotAtual: 3,
+		};
+		storage.dadosBrutos = JSON.stringify({
+			...dadosPadrao(),
+			srpg_motor: "v1",
+			kumonFeynman: { "F/a.md": sessao, "F/ruim.md": { faseAtual: "XYZ" }, __proto__x: 1 },
+			outbox: [
+				{ effectId: "e1", scope: "SESSION:s1", tipo: "CHAMAR_IA", status: "PENDENTE", tentativasTecnicas: 0, payload: { operacao: "gerarBateria", sessionId: "s1", args: { notaPath: "F/a.md", nivel: 2 } } },
+				{ effectId: "e2", scope: "SESSION:s1", tipo: "APLICAR_RECOMPENSA", status: "CONCLUIDO", tentativasTecnicas: 0, recompensaChave: "s1:XP_SLOT:1:0", payload: { campo: "xp", xpDelta: 10 } },
+				{ effectId: "e3", scope: "nada", tipo: "CHAMAR_IA" },
+			],
+			recompensasAplicadasIds: ["k0"],
+		});
+		const r = await carregarDados(storage, { notify: () => undefined, agora: AGORA });
+		assert.equal(r.dados.srpg_motor, "v1", "flag preservada");
+		assert.deepEqual(Object.keys(r.dados.kumonFeynman), ["F/a.md"]);
+		const estado = r.dados.kumonFeynman["F/a.md"];
+		assert.equal(estado.dominioAtual, 5, "clamp 0..5");
+		assert.equal(estado.indiceSlotAtual, 3);
+		assert.equal(estado.preExecucao.n2?.aprovada, true);
+		assert.deepEqual(r.dados.outbox.map((e) => e.effectId), ["e1"]);
+		assert.deepEqual(r.dados.recompensasAplicadasIds, ["k0", "s1:XP_SLOT:1:0"]);
+		assert.ok(r.avisos.length >= 2, "descartes são reportados");
+	});
+});
+
 describe("carregarDados — recuperação de loadData() (SPEC §2.3)", () => {
-	it("arquivo ausente ⇒ estado padrão com schemaVersion 1, sem avisos", async () => {
+	it("arquivo ausente ⇒ estado padrão com schemaVersion 2, sem avisos", async () => {
 		const storage = new MemoriaStorage();
 		const avisos: string[] = [];
 		const r = await carregarDados(storage, { notify: (m) => avisos.push(m), agora: AGORA });
 		assert.equal(r.origem, "padrao");
 		assert.equal(r.bloqueado, false);
-		assert.equal(r.dados.schemaVersion, 1);
+		assert.equal(r.dados.schemaVersion, 2);
 		assert.deepEqual(r.dados, dadosPadrao());
 		assert.deepEqual(avisos, []);
 		assert.equal(storage.contarChamadas("saveData"), 0); // carregar nunca grava
@@ -133,15 +196,15 @@ describe("carregarDados — recuperação de loadData() (SPEC §2.3)", () => {
 		assert.match(avisos[0], /somente leitura/);
 	});
 
-	it("schemaVersion > 1 ⇒ bloqueia mutações e avisa que o plugin está desatualizado", async () => {
+	it("schemaVersion > 2 ⇒ bloqueia mutações e avisa que o plugin está desatualizado", async () => {
 		const storage = new MemoriaStorage();
-		storage.dadosBrutos = JSON.stringify({ ...dadosPadrao(), schemaVersion: 2, xpGeral: 777 });
+		storage.dadosBrutos = JSON.stringify({ ...dadosPadrao(), schemaVersion: 3, xpGeral: 777 });
 		const avisos: string[] = [];
 		const r = await carregarDados(storage, { notify: (m) => avisos.push(m), agora: AGORA });
 		assert.equal(r.bloqueado, true);
 		assert.equal(r.motivoBloqueio, "schema-futuro");
 		assert.equal(r.dados.xpGeral, 777, "mantém os dados para exibição");
-		assert.equal(r.dados.schemaVersion, 2);
+		assert.equal(r.dados.schemaVersion, 3);
 		assert.match(avisos[0], /desatualizado/);
 		assert.equal(storage.contarChamadas("writeFile"), 0);
 	});

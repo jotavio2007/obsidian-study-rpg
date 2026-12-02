@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { adicionarDiasCivis } from "./dates";
-import { MotorEstudo } from "./engine";
+import { MotorEstudo } from "./motor";
 import { dadosPadrao } from "./storage";
 import { MemoriaStorage, criarAmbienteMotor, type AmbienteMotor } from "./test-helpers";
 import type { DadosPlugin, NotaEsperada, TransacaoPendente } from "./types";
@@ -731,13 +731,13 @@ describe("Serialização completa: transactionQueue única (T2)", () => {
 	});
 });
 
-describe("schemaVersion > 1 bloqueia TODAS as mutações (T2)", () => {
+describe("schemaVersion > 2 (futuro) bloqueia TODAS as mutações (T2)", () => {
 	it("nenhuma operação grava; o aviso de plugin desatualizado é emitido", async () => {
 		const amb = criarAmbienteMotor();
 		const { motor, storage, avisos } = amb;
 		nota(storage, "Calculo/A.md");
 		nota(storage, "Calculo/Velha.md", { nivel_dominio: 3, ultima_revisao: "2026-10-01" });
-		storage.dadosBrutos = JSON.stringify({ ...dadosPadrao(), schemaVersion: 2, xpGeral: 321 });
+		storage.dadosBrutos = JSON.stringify({ ...dadosPadrao(), schemaVersion: 3, xpGeral: 321 });
 		const bruto = storage.dadosBrutos;
 		await motor.carregar();
 		assert.equal(motor.bloqueado, true);

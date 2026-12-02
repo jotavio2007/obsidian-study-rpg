@@ -2,7 +2,7 @@ import { Notice, Platform, Plugin, TFile, normalizePath, parseYaml, requestUrl, 
 import { CascataIA } from "./src/ai";
 import type { ContextoUI } from "./src/contexto";
 import { diaCivilHoje } from "./src/dates";
-import { MotorEstudo } from "./src/engine";
+import { MotorEstudo } from "./src/motor";
 import { separarFrontMatter } from "./src/frontmatter";
 import { CadastroNotaModal, TrilhaModal } from "./src/modal";
 import { pastaDe } from "./src/notas";

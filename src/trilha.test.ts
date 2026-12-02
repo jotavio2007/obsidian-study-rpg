@@ -368,7 +368,7 @@ describe("Motor.gerarTrilha e resumo", () => {
 
 	it("com o plugin bloqueado (schema futuro) não cria nada", async () => {
 		const { motor, storage, avisos } = criarAmbienteMotor();
-		storage.dadosBrutos = JSON.stringify({ schemaVersion: 2 });
+		storage.dadosBrutos = JSON.stringify({ schemaVersion: 3 });
 		await motor.carregar();
 		const r = await motor.gerarTrilha({ lista: "A", pasta: "P", materia: "x", dificuldade: "media", notebookUrl: "" });
 		assert.equal(r.abortada, true);

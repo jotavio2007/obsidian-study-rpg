@@ -5,7 +5,7 @@
 
 import type { App, Modal } from "obsidian";
 import type { CascataIA } from "./ai";
-import type { MotorEstudo } from "./engine";
+import type { MotorEstudo } from "./motor";
 
 export interface ContextoUI {
 	readonly app: App;
