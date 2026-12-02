@@ -108,6 +108,15 @@ export abstract class MotorBase {
 		return true;
 	}
 
+	/**
+	 * Executa `tarefa` com exclusividade na `transactionQueue` (nenhuma transação clássica intercala). Usado pelo
+	 * orquestrador Kumon-Feynman para aplicar recompensas de XP em `data.json` sem disputar com os snapshots
+	 * absolutos das sessões v1 (SPEC §2.3).
+	 */
+	executarExclusivo<T>(tarefa: () => Promise<T>): Promise<T> {
+		return this.transactionQueue.executar(tarefa);
+	}
+
 	/** Registra um ouvinte de mudanças de estado (a UI re-renderiza). Retorna a função de cancelamento. */
 	escutar(ouvinte: () => void): () => void {
 		this.ouvintes.add(ouvinte);

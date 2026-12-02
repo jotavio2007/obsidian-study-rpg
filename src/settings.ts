@@ -111,9 +111,37 @@ export class StudyRpgSettingTab extends PluginSettingTab {
 			});
 		}
 
+		this.secaoMotor(containerEl);
 		this.secaoConstancia(containerEl);
 		this.secaoProvedores(containerEl);
 		this.secaoRegras(containerEl);
+	}
+
+	/* ---------------------------- Motor pedagógico -------------------------- */
+
+	/** Feature flag `srpg_motor` (DELTA_SPEC §4): alterna Tutor Kumon-Feynman (v2) e fluxo clássico (v1). */
+	private secaoMotor(pai: HTMLElement): void {
+		new Setting(pai).setName("Motor pedagógico").setHeading();
+		const dados = this.ctx.engine.dados;
+		const sessoes = Object.keys(dados.kumonFeynman).length;
+		const pendentes = dados.outbox.filter((e) => e.status === "PENDENTE").length;
+		new Setting(pai)
+			.setName("Fluxo de estudo")
+			.setDesc(
+				`v2: Tutor Kumon-Feynman (diagnóstico, Ponte, N1–N3, Feynman e Gate do módulo). v1: fluxo clássico da v1.1.1. ` +
+					`Alternar nunca apaga progresso: ${sessoes} sessão(ões) do Tutor salvas; ${pendentes} tarefa(s) pendente(s) continuam sendo processadas em segundo plano.`,
+			)
+			.addDropdown((dropdown) => {
+				dropdown.addOption("v2", "Tutor Kumon-Feynman (v2)");
+				dropdown.addOption("v1", "Fluxo clássico (v1)");
+				dropdown.setValue(dados.srpg_motor);
+				dropdown.selectEl.addClass("srpg-select");
+				dropdown.onChange((valor) => {
+					this.mutar((d) => {
+						d.srpg_motor = valor === "v1" ? "v1" : "v2";
+					});
+				});
+			});
 	}
 
 	/* ------------------------------- Constância ----------------------------- */

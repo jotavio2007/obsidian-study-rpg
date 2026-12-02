@@ -4,8 +4,9 @@
  */
 
 import { normalizarDataFrontmatter } from "./dates";
+import { removerFrontMatter } from "./frontmatter";
 import { calcularHp, clampNivelDominio } from "./math";
-import type { Dificuldade, FrontMatter, RegraPasta } from "./types";
+import type { Dificuldade, FrontMatter, FrontmatterUpdatePayload, RegraPasta, StatusValidacao, StorageAdapter } from "./types";
 
 export const DIFICULDADES: readonly Dificuldade[] = ["facil", "media", "dificil"];
 
@@ -302,4 +303,121 @@ export function montarPromptNotebook(titulo: string, materia: string | null, con
 		"<<<FIM_DA_NOTA>>>",
 	];
 	return linhas.join("\n");
+}
+
+/* ------------------- Kumon-Feynman: frontmatter `srpg_*` (DELTA_SPEC §4) ------------------- */
+
+/** Os ÚNICOS campos de frontmatter que o Tutor Kumon-Feynman escreve. */
+export const CAMPOS_FRONTMATTER_KF = ["srpg_dominio", "srpg_mecanica", "srpg_conceito", "srpg_bloco"] as const;
+const DOMINIO_MAXIMO_KF = 5;
+
+function inteiroEntre(valor: unknown, minimo: number, maximo: number): number | null {
+	const numero = typeof valor === "number" ? valor : typeof valor === "string" && valor.trim() !== "" ? Number(valor) : Number.NaN;
+	if (!Number.isFinite(numero)) return null;
+	return Math.min(maximo, Math.max(minimo, Math.trunc(numero)));
+}
+
+/** `srpg_dominio` do frontmatter (0..5); ausente/inválido ⇒ 0. */
+export function dominioKFDoFrontmatter(fm: FrontMatter | null | undefined): number {
+	return inteiroEntre(fm?.srpg_dominio, 0, DOMINIO_MAXIMO_KF) ?? 0;
+}
+
+/** `srpg_bloco` do frontmatter (>= 1) ou `null`. */
+export function blocoKFDoFrontmatter(fm: FrontMatter | null | undefined): number | null {
+	return inteiroEntre(fm?.srpg_bloco, 1, Number.MAX_SAFE_INTEGER);
+}
+
+export function statusValidacao(valor: unknown): StatusValidacao | null {
+	return valor === "OK" || valor === "Reteste" || valor === "Pendente" ? valor : null;
+}
+
+/** Parte do frontmatter da definição formal de "Reteste ativo" (DELTA_SPEC §3.5). */
+export function retesteAtivoNoFrontmatter(fm: FrontMatter | null | undefined): boolean {
+	return statusValidacao(fm?.srpg_mecanica) === "Reteste" || statusValidacao(fm?.srpg_conceito) === "Reteste";
+}
+
+/** Escrita MONOTÔNICA: `srpg_dominio = Math.max(dominioAtualNoFrontmatter, valorFinal)` (nunca rebaixa). */
+export function aplicarDominioMonotonico(fm: FrontMatter, valorFinal: number): void {
+	const alvo = inteiroEntre(valorFinal, 0, DOMINIO_MAXIMO_KF);
+	if (alvo === null) return;
+	const final = Math.max(dominioKFDoFrontmatter(fm), alvo);
+	if (fm.srpg_dominio !== final) fm.srpg_dominio = final;
+}
+
+/**
+ * Aplica um `ATUALIZAR_FRONTMATTER` tocando SOMENTE em `srpg_dominio` (monotônico), `srpg_mecanica`,
+ * `srpg_conceito` e `srpg_bloco`; qualquer outra chave do YAML fica intacta.
+ */
+export function aplicarCamposKF(fm: FrontMatter, payload: FrontmatterUpdatePayload): void {
+	if (payload.srpg_dominio !== undefined) aplicarDominioMonotonico(fm, payload.srpg_dominio);
+	const mecanica = statusValidacao(payload.srpg_mecanica);
+	if (mecanica !== null && fm.srpg_mecanica !== mecanica) fm.srpg_mecanica = mecanica;
+	const conceito = statusValidacao(payload.srpg_conceito);
+	if (conceito !== null && fm.srpg_conceito !== conceito) fm.srpg_conceito = conceito;
+	const bloco = inteiroEntre(payload.srpg_bloco, 1, Number.MAX_SAFE_INTEGER);
+	if (payload.srpg_bloco !== undefined && bloco !== null && fm.srpg_bloco !== bloco) fm.srpg_bloco = bloco;
+}
+
+/** Escreve um `ATUALIZAR_FRONTMATTER` via `processFrontMatter` (no Obsidian: `app.fileManager.processFrontMatter`). */
+export async function escreverFrontmatterKF(storage: Pick<StorageAdapter, "processFrontMatter">, payload: FrontmatterUpdatePayload): Promise<void> {
+	await storage.processFrontMatter(payload.notaPath, (fm) => aplicarCamposKF(fm, payload));
+}
+
+/** Recompensa `srpg_dominio`: escrita monotônica no frontmatter (DELTA_SPEC §6.1.4). */
+export async function escreverDominioKF(storage: Pick<StorageAdapter, "processFrontMatter">, notaPath: string, valorFinal: number): Promise<void> {
+	await storage.processFrontMatter(notaPath, (fm) => aplicarDominioMonotonico(fm, valorFinal));
+}
+
+/* -------------- Kumon-Feynman: texto da nota para a IA e imagens (DELTA_SPEC §3.6) -------------- */
+
+/** Marcador inserido no lugar de imagens que a IA não consegue ler (provedores só de texto). */
+export const MARCADOR_SEM_LEITURA_VISUAL = "[SEM_LEITURA_VISUAL]";
+
+const EXTENSOES_DE_IMAGEM = new Set(["png", "jpg", "jpeg", "gif", "bmp", "svg", "webp", "avif", "heic", "heif", "tif", "tiff", "ico"]);
+
+/** Verificação real de embed: caminho do arquivo confirmado no vault ou `null` (ver `StorageAdapter.resolverEmbed`). */
+export type ResolverEmbed = (linkpath: string, notaPath: string) => string | null;
+
+function nomeArquivo(caminho: string): string {
+	return caminho.split("/").pop() ?? caminho;
+}
+
+function extensaoDe(caminho: string): string {
+	const nome = nomeArquivo(caminho);
+	const ponto = nome.lastIndexOf(".");
+	return ponto > 0 ? nome.slice(ponto + 1).toLowerCase() : "";
+}
+
+/**
+ * Substitui cada embed `![[alvo]]` conforme a verificação REAL do arquivo:
+ *  - imagem (confirmada ou não) e embed que não resolve ⇒ `[SEM_LEITURA_VISUAL]` (os provedores só leem texto);
+ *  - nota `.md` confirmada ⇒ referência textual (a IA não vê a transclusão);
+ *  - outro anexo confirmado (ex.: PDF) ⇒ referência textual sem conteúdo.
+ */
+function substituirEmbed(conteudo: string, notaPath: string, resolver: ResolverEmbed | undefined): string {
+	const alvo = conteudo.split("|")[0].split("#")[0].trim();
+	if (alvo === "") return MARCADOR_SEM_LEITURA_VISUAL;
+	let destino: string | null = null;
+	try {
+		destino = resolver ? resolver(alvo, notaPath) : null;
+	} catch {
+		destino = null;
+	}
+	if (destino === null) return `${MARCADOR_SEM_LEITURA_VISUAL} (embed não encontrado: ${nomeArquivo(alvo)})`;
+	const extensao = extensaoDe(destino);
+	if (EXTENSOES_DE_IMAGEM.has(extensao)) return `${MARCADOR_SEM_LEITURA_VISUAL} (imagem: ${nomeArquivo(destino)})`;
+	if (extensao === "md") return `[nota incorporada: ${nomeBase(destino)} — conteúdo não incluído]`;
+	return `[anexo incorporado: ${nomeArquivo(destino)} — conteúdo não incluído]`;
+}
+
+/**
+ * Texto de uma nota pronto para a IA: sem frontmatter e com toda imagem trocada por `[SEM_LEITURA_VISUAL]`
+ * (embeds `![[...]]` verificados via `resolver`; imagens Markdown `![](...)` e `<img>` HTML sempre marcadas).
+ */
+export function prepararTextoParaIA(texto: string, notaPath: string, resolver?: ResolverEmbed): string {
+	let saida = removerFrontMatter(typeof texto === "string" ? texto : "");
+	saida = saida.replace(/!\[\[([^\]\n]*)\]\]/g, (_m, conteudo: string) => substituirEmbed(conteudo, notaPath, resolver));
+	saida = saida.replace(/!\[[^\]\n]*\]\([^)\n]*\)/g, MARCADOR_SEM_LEITURA_VISUAL);
+	saida = saida.replace(/<img\b[^>]*>/gi, MARCADOR_SEM_LEITURA_VISUAL);
+	return saida;
 }

@@ -5,7 +5,7 @@
  * atualizadas via `app.fileManager.processFrontMatter()` (SPEC §2.2). Este módulo serve para:
  *  - `separarFrontMatter` / `removerFrontMatter`: extrair o corpo da nota (contexto de IA, prova);
  *  - `serializarFrontMatter` / `montarNota`: gerar o texto de uma nota NOVA (trilha, SPEC §4.4);
- *  - `parseYamlSimples`: parser mínimo (subconjunto plano) usado pelo stub em memória dos testes.
+ *  - `parseYamlSimples`: parser mínimo (subconjunto plano) usado pelo dublê em memória dos testes.
  */
 
 import type { FrontMatter } from "./types";

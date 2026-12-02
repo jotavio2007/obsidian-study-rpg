@@ -133,7 +133,7 @@ describe("gerarTrilha — criação, encadeamento e frontmatter inicial", () => 
 
 	it("não recria pasta que já existe", async () => {
 		const storage = new MemoriaStorage();
-		storage.pastas.add("Calculo"); // o stub lança se createFolder for chamado numa pasta existente
+		storage.pastas.add("Calculo"); // o dublê lança se createFolder for chamado numa pasta existente
 		const { resultado } = await gerar(storage, entrada());
 		assert.equal(resultado.criadas, 3);
 		assert.equal(storage.contarChamadas("createFolder"), 0);

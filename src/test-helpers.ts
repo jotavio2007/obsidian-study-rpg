@@ -1,5 +1,5 @@
 /**
- * Infraestrutura de testes (NÃO entra no bundle do plugin): stubs em memória de `StorageAdapter` e
+ * Infraestrutura de testes (NÃO entra no bundle do plugin): dublês em memória de `StorageAdapter` e
  * `HttpClient`. Permite rodar toda a lógica em Node 22 via `npm test`, sem importar o runtime `obsidian`.
  */
 
@@ -56,7 +56,7 @@ export class MemoriaStorage implements StorageAdapter {
 	falhasLeitura = new Set<string>();
 	/** Se definido, `loadData` lança este erro (ex.: erro de I/O não-JSON). */
 	erroLoadData: Error | null = null;
-	/** Se `true`, TODO `writeFile` falha (ex.: backup do data.json). */
+	/** Se `true`, todo `writeFile` falha (ex.: backup do data.json). */
 	falhaWriteFile = false;
 	/** Caminhos específicos cujo `writeFile` falha. */
 	falhasWriteFile = new Set<string>();
@@ -187,6 +187,19 @@ export class MemoriaStorage implements StorageAdapter {
 		const pasta = normalizarCaminho(origem).split("/").slice(0, -1).join("/");
 		const candidatos = [...this.arquivos.keys()].filter((c) => c.endsWith(`/${comMd}`)).sort();
 		return candidatos.find((c) => c === `${pasta}/${comMd}`) ?? candidatos[0] ?? null;
+	}
+
+	/**
+	 * Embed `![[alvo]]` como `getFirstLinkpathDest` + `getAbstractFileByPath(...) instanceof TFile`: caminho exato (ou
+	 * com `.md`); senão, o arquivo de mesmo nome — preferindo a pasta da nota de origem. `null` se não existir.
+	 */
+	resolverEmbed(linkpath: string, origem: string): string | null {
+		const alvo = normalizarCaminho(linkpath);
+		if (alvo === "") return null;
+		for (const exato of [alvo, `${alvo}.md`]) if (this.arquivos.has(exato)) return exato;
+		const pasta = normalizarCaminho(origem).split("/").slice(0, -1).join("/");
+		const candidatos = [...this.arquivos.keys()].filter((c) => c.endsWith(`/${alvo}`) || c.endsWith(`/${alvo}.md`)).sort();
+		return candidatos.find((c) => c.startsWith(`${pasta}/`)) ?? candidatos[0] ?? null;
 	}
 
 	/* --- atalhos de teste --- */
@@ -419,7 +432,7 @@ export function geradorIds(prefixo = "id"): () => string {
 }
 
 /**
- * Invariantes da DELTA_SPEC §6.2 checadas em TODO resultado de `dispatch` produzido pelos simuladores de teste.
+ * Invariantes da DELTA_SPEC §6.2 checadas em todo resultado de `dispatch` produzido pelos simuladores de teste.
  * Lança `Error` descritivo na primeira violação.
  */
 export function verificarInvariantesKF(res: EngineResultSemSessao): void {
@@ -680,7 +693,7 @@ export class SimuladorKF {
 				if (p.campo === "xp") this.xp += p.xpDelta;
 				else if (p.campo === "hpPercentual") {
 					const sid = efeito.scope.slice("SESSION:".length);
-					const nota = Object.values(this.kumonFeynman).find((e) => e.sessionId === sid)?.notaPath ?? sid;
+					const nota = p.notaPath ?? Object.values(this.kumonFeynman).find((e) => e.sessionId === sid)?.notaPath ?? sid;
 					this.hp[nota] = p.hpAlvoPercentual;
 				} else {
 					const atual = this.frontmatter.get(p.notaPath) ?? {};

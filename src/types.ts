@@ -114,7 +114,7 @@ export interface DadosPlugin {
 
 /**
  * Acesso a disco/vault. A implementação real (em `main.ts`) delega para a API do Obsidian;
- * os testes usam um stub em memória.
+ * os testes usam um dublê em memória.
  *
  * Os 7 primeiros membros são o contrato mínimo do SPEC §7. Os demais (`caminhoDados`,
  * `readFrontMatter`, `listStudyNotes`) são leituras sem efeito colateral de que o motor
@@ -207,10 +207,15 @@ export interface CandidataIntercalacao {
 	ultimaAtualizacao?: string;
 }
 
+/**
+ * Extensões documentadas (opcionais): `materiaModulo` em `xp` e `notaPath` em `hpPercentual` são preenchidos pelo
+ * motor a partir do escopo de origem para que o controller resolva o destino mesmo depois que a sessão de origem
+ * tiver sido substituída por um novo bloco (o `sessionId` do `scope` deixa de existir em `kumonFeynman`).
+ */
 export type RecompensaPayload =
 	| { campo: "srpg_dominio"; notaPath: string; valorFinal: number }
-	| { campo: "xp"; xpDelta: number }
-	| { campo: "hpPercentual"; hpAlvoPercentual: 0 | 50 | 100 };
+	| { campo: "xp"; xpDelta: number; materiaModulo?: string }
+	| { campo: "hpPercentual"; hpAlvoPercentual: 0 | 50 | 100; notaPath?: string };
 
 export type FrontmatterUpdatePayload = {
 	notaPath: string;

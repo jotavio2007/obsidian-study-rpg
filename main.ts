@@ -1,23 +1,36 @@
 import { Notice, Platform, Plugin, TFile, normalizePath, parseYaml, requestUrl, type Modal } from "obsidian";
 import { CascataIA } from "./src/ai";
 import type { ContextoUI } from "./src/contexto";
+import { ControladorKF, MENSAGEM_MOTOR_V1 } from "./src/controller";
 import { diaCivilHoje } from "./src/dates";
 import { MotorEstudo } from "./src/motor";
 import { separarFrontMatter } from "./src/frontmatter";
 import { CadastroNotaModal, TrilhaModal } from "./src/modal";
+import { TutorKFModal } from "./src/modal-kf";
+import { GateModuloModal, ProficienciaKFModal } from "./src/modal-kf-modulo";
 import { pastaDe } from "./src/notas";
 import { StudyRpgSettingTab } from "./src/settings";
 import type { FrontMatter, HttpClient, HttpRequest, HttpResponse, StorageAdapter } from "./src/types";
 import { CockpitView, VIEW_TYPE_COCKPIT } from "./src/view";
 
 /** Chaves de frontmatter que indicam que uma nota pode ter metadados do plugin. */
-const CHAVES_DO_PLUGIN = ["materia", "nivel_dominio", "ultima_revisao", "topico", "prerequisitos"];
+const CHAVES_DO_PLUGIN = [
+	"materia",
+	"nivel_dominio",
+	"ultima_revisao",
+	"topico",
+	"prerequisitos",
+	"srpg_dominio",
+	"srpg_bloco",
+	"srpg_mecanica",
+	"srpg_conceito",
+];
 
 /* -------------------------------------------------------------------------- */
 /* Implementações REAIS dos adaptadores injetáveis (SPEC §7)                   */
 /* -------------------------------------------------------------------------- */
 
-/** `StorageAdapter` sobre a API do Obsidian. Os testes usam um stub em memória equivalente. */
+/** `StorageAdapter` sobre a API do Obsidian. Os testes usam um dublê em memória equivalente. */
 export function criarStorageAdapter(plugin: Plugin): StorageAdapter {
 	const { app } = plugin;
 	const diretorio = plugin.manifest.dir ?? `${app.vault.configDir}/plugins/${plugin.manifest.id}`;
@@ -110,6 +123,13 @@ export function criarStorageAdapter(plugin: Plugin): StorageAdapter {
 		resolverLink(link: string, origem: string): string | null {
 			return app.metadataCache.getFirstLinkpathDest(link, origem)?.path ?? null;
 		},
+
+		resolverEmbed(linkpath: string, notaPath: string): string | null {
+			// Verificação REAL (DELTA_SPEC §2.2): o link resolve E o destino existe como arquivo no vault.
+			const destino = app.metadataCache.getFirstLinkpathDest(linkpath, notaPath);
+			if (!destino) return null;
+			return app.vault.getAbstractFileByPath(destino.path) instanceof TFile ? destino.path : null;
+		},
 	};
 }
 
@@ -149,6 +169,7 @@ export function criarHttpClient(): HttpClient {
 export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 	engine!: MotorEstudo;
 	ia!: CascataIA;
+	kf!: ControladorKF;
 	private abaConfiguracoes: StudyRpgSettingTab | null = null;
 	/** Modais abertos pelo plugin: o Obsidian não os fecha sozinho quando o plugin é desativado/atualizado. */
 	private readonly modaisAbertos = new Set<Modal>();
@@ -169,6 +190,12 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 			estado: () => this.engine.dados,
 			persistir: () => this.engine.persistir(),
 			hoje: () => diaCivilHoje(),
+			notify: (mensagem) => void new Notice(mensagem, 8000),
+		});
+
+		this.kf = new ControladorKF({
+			motor: this.engine,
+			ia: this.ia,
 			notify: (mensagem) => void new Notice(mensagem, 8000),
 		});
 
@@ -195,6 +222,23 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 				if (!checando) this.abrirCadastro(arquivo.path);
 				return true;
 			},
+		});
+
+		this.addCommand({
+			id: "abrir-tutor-kumon-feynman",
+			name: "Abrir Tutor Kumon-Feynman da nota ativa",
+			checkCallback: (checando) => {
+				const arquivo = this.app.workspace.getActiveFile();
+				if (!arquivo || arquivo.extension !== "md") return false;
+				if (!checando) this.abrirTutor(arquivo.path);
+				return true;
+			},
+		});
+
+		this.addCommand({
+			id: "prova-proficiencia-kf",
+			name: "Prova de Proficiência (Tutor Kumon-Feynman)",
+			callback: () => this.abrirProficienciaKF(null),
 		});
 
 		this.addCommand({
@@ -242,6 +286,7 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 	}
 
 	override onunload(): void {
+		this.kf?.encerrar(); // nenhum resultado tardio do Tutor é confirmado depois disto (o efeito segue PENDENTE)
 		this.ia?.cancelar(); // descarta respostas tardias de IA (nenhuma muta estado depois disto)
 		// Grava JÁ uma edição de configuração ainda no debounce: se ela disparasse depois, uma instância nova do
 		// plugin (atualização pelo BRAT) teria seu data.json sobrescrito por este estado antigo.
@@ -262,6 +307,7 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 	private async iniciarEstado(): Promise<void> {
 		await this.ia.resetDiarioSeNecessario(); // persistido antes de qualquer requisição de IA
 		await this.engine.inicializar(); // reconciliação → varredura de decaimento
+		await this.kf.iniciar(); // retomada da outbox do Tutor: reexecuta efeitos PENDENTE (FALHOU espera RETENTAR)
 	}
 
 	async abrirCockpit(): Promise<void> {
@@ -288,6 +334,25 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 
 	abrirCadastro(caminho: string): void {
 		this.abrirModal(new CadastroNotaModal(this, caminho));
+	}
+
+	/** Feature flag `srpg_motor: "v1"`: as telas do Tutor não abrem (o fluxo clássico segue disponível). */
+	private tutorDisponivel(): boolean {
+		if (this.kf.ativo) return true;
+		new Notice(MENSAGEM_MOTOR_V1, 8000);
+		return false;
+	}
+
+	abrirTutor(caminho: string): void {
+		if (this.tutorDisponivel()) this.abrirModal(new TutorKFModal(this, caminho));
+	}
+
+	abrirGate(materiaModulo: string): void {
+		if (this.tutorDisponivel()) this.abrirModal(new GateModuloModal(this, materiaModulo));
+	}
+
+	abrirProficienciaKF(materia: string | null): void {
+		if (this.tutorDisponivel()) this.abrirModal(new ProficienciaKFModal(this, materia));
 	}
 
 	abrirTrilha(): void {

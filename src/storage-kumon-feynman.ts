@@ -362,10 +362,14 @@ function sanitizarFrontmatterPayload(bruto: unknown): FrontmatterUpdatePayload |
 function sanitizarRecompensa(bruto: unknown): RecompensaPayload | null {
 	if (!ehObjeto(bruto)) return null;
 	if (bruto.campo === "xp" && typeof bruto.xpDelta === "number" && Number.isFinite(bruto.xpDelta)) {
-		return { campo: "xp", xpDelta: Math.max(0, Math.trunc(bruto.xpDelta)) };
+		const xp: RecompensaPayload = { campo: "xp", xpDelta: Math.max(0, Math.trunc(bruto.xpDelta)) };
+		if (typeof bruto.materiaModulo === "string" && bruto.materiaModulo !== "") xp.materiaModulo = bruto.materiaModulo;
+		return xp;
 	}
 	if (bruto.campo === "hpPercentual" && (bruto.hpAlvoPercentual === 0 || bruto.hpAlvoPercentual === 50 || bruto.hpAlvoPercentual === 100)) {
-		return { campo: "hpPercentual", hpAlvoPercentual: bruto.hpAlvoPercentual };
+		const hp: RecompensaPayload = { campo: "hpPercentual", hpAlvoPercentual: bruto.hpAlvoPercentual };
+		if (typeof bruto.notaPath === "string" && bruto.notaPath !== "") hp.notaPath = bruto.notaPath;
+		return hp;
 	}
 	if (bruto.campo === "srpg_dominio" && typeof bruto.notaPath === "string" && typeof bruto.valorFinal === "number") {
 		return { campo: "srpg_dominio", notaPath: bruto.notaPath, valorFinal: inteiroFaixa(bruto.valorFinal, 0, 0, 5) };

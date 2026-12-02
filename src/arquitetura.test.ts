@@ -10,8 +10,8 @@ import { describe, it } from "node:test";
 const RAIZ = process.cwd();
 const ler = (caminho: string): string => readFileSync(join(RAIZ, caminho), "utf8");
 
-const ARQUIVOS_DE_TESTE = new Set(["test-helpers.ts"]);
-const MODULOS_DE_UI = new Set(["modal.ts", "view.ts", "settings.ts", "contexto.ts"]);
+const ARQUIVOS_DE_TESTE = new Set(["test-helpers.ts", "test-helpers-kf.ts"]);
+const MODULOS_DE_UI = new Set(["modal.ts", "modal-kf.ts", "modal-kf-modulo.ts", "view.ts", "view-desafio.ts", "settings.ts", "contexto.ts"]);
 
 /** Código do plugin que vai para o bundle: `main.ts` + `src/*.ts` (exceto testes e helpers de teste). */
 function fontesDoPlugin(): Array<{ nome: string; texto: string }> {
@@ -303,7 +303,16 @@ describe("T7 — alvos de toque >= 44px × 44px e layout para Android", () => {
 	});
 
 	it("o JS só cria <button>/<select>/<textarea> com as classes de alvo de toque", () => {
-		const ui = ["src/view.ts", "src/modal.ts", "src/settings.ts"].map((arquivo) => ({ arquivo, codigo: semComentarios(ler(arquivo)) }));
+		const ui = [
+			"src/view.ts",
+			"src/view-desafio.ts",
+			"src/view-kf.ts",
+			"src/ui-comum.ts",
+			"src/modal.ts",
+			"src/modal-kf.ts",
+			"src/modal-kf-modulo.ts",
+			"src/settings.ts",
+		].map((arquivo) => ({ arquivo, codigo: semComentarios(ler(arquivo)) }));
 		let botoes = 0;
 		const classeDeToque = /srpg-btn|srpg-opcao|srpg-linha-clicavel|srpg-aba/;
 		for (const { arquivo, codigo } of ui) {
@@ -324,7 +333,7 @@ describe("T7 — alvos de toque >= 44px × 44px e layout para Android", () => {
 		}
 		assert.ok(botoes >= 2);
 		// criarBotao é o ponto único dos demais botões e sempre aplica `srpg-btn`.
-		assert.match(semComentarios(ler("src/view.ts")), /const classes = \["srpg-btn"\]/);
+		assert.match(semComentarios(ler("src/ui-comum.ts")), /const classes = \["srpg-btn"\]/);
 	});
 });
 

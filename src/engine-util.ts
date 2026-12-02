@@ -222,11 +222,18 @@ export function recompensaRegistrada(r: Rascunho, chave: string): boolean {
 /** Enfileira `APLICAR_RECOMPENSA` somente se a chave ainda não foi aplicada nem está em voo. `true` se enfileirou. */
 export function enfileirarRecompensa(r: Rascunho, scope: EscopoEfeito, chave: string, payload: RecompensaPayload): boolean {
 	if (recompensaRegistrada(r, chave)) return false;
+	// Destino explícito (extensão de `RecompensaPayload`): sobrevive à troca de sessão da nota.
+	let destino: RecompensaPayload = payload;
+	if (payload.campo === "hpPercentual" && payload.notaPath === undefined && r.estado) destino = { ...payload, notaPath: r.estado.notaPath };
+	if (payload.campo === "xp" && payload.materiaModulo === undefined) {
+		const materiaModulo = scope.startsWith("MODULE:") ? scope.slice("MODULE:".length) : r.estado?.materiaModulo;
+		if (materiaModulo) destino = { ...payload, materiaModulo };
+	}
 	r.outbox.push({
 		effectId: novoId(r),
 		scope,
 		tipo: "APLICAR_RECOMPENSA",
-		payload,
+		payload: destino,
 		status: "PENDENTE",
 		tentativasTecnicas: 0,
 		recompensaChave: chave,
