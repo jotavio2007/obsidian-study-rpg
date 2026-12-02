@@ -38,6 +38,8 @@ export class MemoriaStorage implements StorageAdapter {
 	falhasEscrita = new Map<string, number>();
 	/** Caminhos para os quais `fileExists` lança. */
 	falhasFileExists = new Set<string>();
+	/** Caminhos cujo `readFrontMatter` lança (ex.: YAML quebrado na nota). */
+	falhasLeitura = new Set<string>();
 	/** Se definido, `loadData` lança este erro (ex.: erro de I/O não-JSON). */
 	erroLoadData: Error | null = null;
 	/** Se `true`, TODO `writeFile` falha (ex.: backup do data.json). */
@@ -149,6 +151,7 @@ export class MemoriaStorage implements StorageAdapter {
 
 	async readFrontMatter(caminho: string): Promise<FrontMatter | null> {
 		const c = normalizarCaminho(caminho);
+		if (this.falhasLeitura.has(c)) throw new Error(`Frontmatter inválido em "${c}" (falha simulada)`);
 		const texto = this.arquivos.get(c);
 		if (texto === undefined) return null;
 		return extrairFrontMatter(texto).fm;
@@ -156,6 +159,20 @@ export class MemoriaStorage implements StorageAdapter {
 
 	async listStudyNotes(): Promise<string[]> {
 		return [...this.arquivos.keys()].filter((k) => k.endsWith(".md")).sort();
+	}
+
+	/**
+	 * Resolução de link no estilo do Obsidian (simplificada): caminho exato (com ou sem `.md`); senão, a nota cujo
+	 * caminho termina no link — preferindo a da mesma pasta da origem.
+	 */
+	resolverLink(link: string, origem: string): string | null {
+		const alvo = normalizarCaminho(link);
+		if (alvo === "") return null;
+		const comMd = /\.md$/i.test(alvo) ? alvo : `${alvo}.md`;
+		if (this.arquivos.has(comMd)) return comMd;
+		const pasta = normalizarCaminho(origem).split("/").slice(0, -1).join("/");
+		const candidatos = [...this.arquivos.keys()].filter((c) => c.endsWith(`/${comMd}`)).sort();
+		return candidatos.find((c) => c === `${pasta}/${comMd}`) ?? candidatos[0] ?? null;
 	}
 
 	/* --- atalhos de teste --- */

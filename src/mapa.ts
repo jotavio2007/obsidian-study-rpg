@@ -8,7 +8,7 @@
  */
 
 import { NIVEL_DOMINADO } from "./math";
-import { normalizarPrerequisitos, type NotaEstudo } from "./notas";
+import { caminhoDoPrerequisito, type NotaEstudo, type ResolverLink } from "./notas";
 
 export type StatusMapa = "bloqueado" | "disponivel" | "dominado";
 export type EstadoPrerequisito = "ok" | "ausente" | "ilegivel";
@@ -145,8 +145,12 @@ export function montarMapa(notas: readonly NotaEstudo[], externos: ReadonlyMap<s
 	};
 }
 
-/** Remove de uma lista BRUTA de `prerequisitos` (como está no YAML) as entradas que apontam para `alvo`, preservando as demais intactas. */
-export function removerPrerequisitoDaLista(bruto: unknown, alvo: string): unknown[] {
+/**
+ * Remove de uma lista BRUTA de `prerequisitos` (como está no YAML) as entradas que apontam para `alvo`, preservando
+ * as demais intactas. Com `resolver`, um `[[link]]` que resolve para uma nota EXISTENTE nunca é confundido com o
+ * caminho ausente (mesma resolução usada pelo Mapa).
+ */
+export function removerPrerequisitoDaLista(bruto: unknown, alvo: string, resolver?: ResolverLink, origem = ""): unknown[] {
 	const lista = Array.isArray(bruto) ? bruto : typeof bruto === "string" ? [bruto] : [];
-	return lista.filter((item) => !(typeof item === "string" && normalizarPrerequisitos([item])[0] === alvo));
+	return lista.filter((item) => !(typeof item === "string" && caminhoDoPrerequisito(item, resolver, origem) === alvo));
 }

@@ -14,6 +14,7 @@ import {
 	regraDaPasta,
 	rotuloMateria,
 } from "./notas";
+import { campoTecnico } from "./settings";
 import { caminhoDaNota, normalizarPastaDestino, resumirTrilha } from "./trilha";
 import type { Dificuldade, FrontMatter } from "./types";
 
@@ -111,6 +112,7 @@ export class CadastroNotaModal extends Modal {
 				texto.setValue(this.notebookUrl);
 				texto.inputEl.addClass("srpg-input");
 				texto.inputEl.setAttr("inputmode", "url");
+				campoTecnico(texto.inputEl);
 				texto.onChange((valor) => {
 					this.notebookUrl = valor;
 				});
@@ -135,6 +137,7 @@ export class CadastroNotaModal extends Modal {
 
 	override onClose(): void {
 		this.contentEl.empty();
+		this.ctx.modalFechado(this);
 	}
 
 	private mostrarErro(mensagem: string): void {
@@ -245,6 +248,7 @@ export class TrilhaModal extends Modal {
 				texto.setPlaceholder("Calculo");
 				texto.setValue(this.pasta);
 				texto.inputEl.addClass("srpg-input");
+				campoTecnico(texto.inputEl);
 				texto.onChange((valor) => {
 					this.pasta = valor;
 				});
@@ -291,6 +295,7 @@ export class TrilhaModal extends Modal {
 				texto.setPlaceholder("https://notebooklm.google.com/notebook/…");
 				texto.inputEl.addClass("srpg-input");
 				texto.inputEl.setAttr("inputmode", "url");
+				campoTecnico(texto.inputEl);
 				texto.onChange((valor) => {
 					this.notebookUrl = valor;
 				});
@@ -318,6 +323,7 @@ export class TrilhaModal extends Modal {
 
 	override onClose(): void {
 		this.contentEl.empty();
+		this.ctx.modalFechado(this);
 	}
 
 	private async gerar(): Promise<void> {

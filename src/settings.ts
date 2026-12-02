@@ -4,14 +4,22 @@
  */
 
 import { Notice, PluginSettingTab, Setting, debounce, type App, type Plugin } from "obsidian";
-import { camposFaltantesProvedor, ehProvedorLocal } from "./ai";
+import {
+	camposFaltantesProvedor,
+	ehBaseGemini,
+	ehProvedorLocal,
+	normalizarModelo,
+	resolverEndpointChat,
+	urlParaExibicao,
+	type ResultadoTeste,
+} from "./ai";
 import { DIAS_SEMANA } from "./apresentacao";
 import type { ContextoUI } from "./contexto";
 import { DIFICULDADES, ROTULO_DIFICULDADE, normalizarDificuldade } from "./notas";
 import type { DadosPlugin, ProvedorIA, RegraPasta } from "./types";
 
 const SUGESTOES: Readonly<Record<string, { modelo: string; chave: string }>> = {
-	gemini: { modelo: "ex.: gemini-2.0-flash", chave: "Chave do Google AI Studio" },
+	gemini: { modelo: "ex.: gemini-2.5-flash ou gemini-2.5-flash-lite", chave: "Chave do Google AI Studio (AIza…)" },
 	groq: { modelo: "ex.: llama-3.3-70b-versatile", chave: "gsk_…" },
 	openrouter: { modelo: "ex.: meta-llama/llama-3.3-70b-instruct:free", chave: "sk-or-…" },
 	"ollama-local": { modelo: "ex.: qwen2.5:3b", chave: "(opcional — não é necessária em localhost)" },
@@ -19,10 +27,33 @@ const SUGESTOES: Readonly<Record<string, { modelo: string; chave: string }>> = {
 
 const PLACEHOLDER_URL_LOCAL = "http://localhost:11434/v1 ou http://<IP-do-PC>:11434/v1";
 
+/**
+ * Campo técnico (URL, chave, modelo, pasta): sem autocapitalização, autocorreção e corretor. No Android o teclado
+ * capitaliza a 1ª letra ("Gemini-2.5-flash") ou "corrige" o texto — e o provedor responde HTTP 404/401.
+ */
+export function campoTecnico(campo: HTMLInputElement | HTMLTextAreaElement): void {
+	campo.setAttribute("autocapitalize", "off");
+	campo.setAttribute("autocorrect", "off");
+	campo.setAttribute("autocomplete", "off");
+	campo.spellcheck = false;
+}
+
 function descricaoValidacao(provedor: ProvedorIA): string {
 	if (!provedor.validadoEm) return "Conexão ainda não testada.";
 	const data = new Date(provedor.validadoEm);
 	return Number.isNaN(data.getTime()) ? "Conexão validada." : `✅ Conexão validada em ${data.toLocaleString()}.`;
+}
+
+/** Endpoint final que o plugin vai chamar (o mesmo do teste e da geração), sem segredos na query. */
+function descricaoEndpoint(provedor: ProvedorIA): string {
+	const endpoint = resolverEndpointChat(provedor.baseUrl);
+	if (!endpoint.ok) return `⚠ ${endpoint.erro}.`;
+	const ajustes = endpoint.ajustes.length > 0 ? ` (ajuste automático: ${endpoint.ajustes.join("; ")})` : "";
+	return `Endpoint usado: POST ${urlParaExibicao(endpoint.url)}${ajustes}`;
+}
+
+function textoResultadoTeste(r: ResultadoTeste): string {
+	return r.ok ? `✅ ${r.mensagem}` : r.motivo === "cancelado" ? r.mensagem : `❌ ${r.mensagem}`;
 }
 
 export class StudyRpgSettingTab extends PluginSettingTab {
@@ -50,6 +81,11 @@ export class StudyRpgSettingTab extends PluginSettingTab {
 		this.persistirDepois.cancel();
 		void this.ctx.engine.persistir();
 		this.ctx.engine.emitirMudanca();
+	}
+
+	/** `onunload` do plugin: executa AGORA um salvamento que ainda estava no debounce (nunca depois do unload). */
+	descarregar(): void {
+		this.persistirDepois.run();
 	}
 
 	/** Aplica uma edição de configuração ao estado vivo (recusa se o plugin está bloqueado) e agenda o salvamento. */
@@ -209,19 +245,59 @@ export class StudyRpgSettingTab extends PluginSettingTab {
 			});
 		});
 
+		let endpointEl: HTMLElement | null = null;
+		let statusEl: HTMLElement | null = null;
+		let modeloEnviadoEl: HTMLElement | null = null;
+		const pintarStatus = (texto: string, classe: "ok" | "erro" | null): void => {
+			if (!statusEl) return;
+			statusEl.setText(texto);
+			statusEl.toggleClass("srpg-provedor__status--ok", classe === "ok");
+			statusEl.toggleClass("srpg-provedor__status--erro", classe === "erro");
+		};
+		const atualizarModeloEnviado = (): void => {
+			const enviado = normalizarModelo(provedor.modelo, provedor.baseUrl);
+			modeloEnviadoEl?.setText(enviado !== "" && enviado !== provedor.modelo.trim() ? `Será enviado como: ${enviado}` : "");
+		};
+		/** Mudou URL, chave ou modelo: a validação anterior não vale mais para esta configuração. */
+		const configuracaoMudou = (): void => {
+			endpointEl?.setText(descricaoEndpoint(provedor));
+			atualizarModeloEnviado();
+			pintarStatus(descricaoValidacao(provedor), null);
+			atualizarResumo();
+		};
+		const editar = (aplicar: () => boolean): void => {
+			const mudou = this.mutar(() => {
+				if (aplicar()) provedor.validadoEm = null;
+			});
+			if (mudou) configuracaoMudou();
+		};
+
+		const gemini = provedor.id === "gemini" || ehBaseGemini(provedor.baseUrl);
 		new Setting(bloco)
 			.setName("URL base")
-			.setDesc(local ? "Ex.: http://localhost:11434/v1 (Termux) ou http://<IP-do-PC>:11434/v1 (PC na mesma rede)." : "Endereço compatível com a API OpenAI (sem /chat/completions).")
+			.setDesc(
+				local
+					? "Ex.: http://localhost:11434/v1 (Termux) ou http://<IP-do-PC>:11434/v1 (PC na mesma rede)."
+					: gemini
+						? "Use https://generativelanguage.googleapis.com/v1beta/openai (sem /chat/completions; o plugin acrescenta)."
+						: "Endereço compatível com a API OpenAI (sem /chat/completions; o plugin acrescenta).",
+			)
 			.addText((texto) => {
 				texto.setPlaceholder(local ? PLACEHOLDER_URL_LOCAL : "https://…/v1");
 				texto.setValue(provedor.baseUrl);
 				texto.inputEl.addClass("srpg-input");
 				texto.inputEl.setAttr("inputmode", "url");
+				campoTecnico(texto.inputEl);
 				texto.onChange((valor) => {
-					this.mutar(() => void (provedor.baseUrl = valor.trim()));
-					atualizarResumo();
+					editar(() => {
+						const novo = valor.trim();
+						if (novo === provedor.baseUrl) return false;
+						provedor.baseUrl = novo;
+						return true;
+					});
 				});
 			});
+		endpointEl = bloco.createDiv({ cls: "srpg-provedor__endpoint setting-item-description", text: descricaoEndpoint(provedor) });
 
 		new Setting(bloco)
 			.setName("Chave de API")
@@ -231,24 +307,43 @@ export class StudyRpgSettingTab extends PluginSettingTab {
 				texto.setValue(provedor.apiKey);
 				texto.inputEl.type = "password";
 				texto.inputEl.addClass("srpg-input");
-				texto.inputEl.setAttr("autocomplete", "off");
+				campoTecnico(texto.inputEl);
 				texto.onChange((valor) => {
-					this.mutar(() => void (provedor.apiKey = valor.trim()));
-					atualizarResumo();
+					editar(() => {
+						const novo = valor.trim();
+						if (novo === provedor.apiKey) return false;
+						provedor.apiKey = novo;
+						return true;
+					});
 				});
 			});
 
-		new Setting(bloco).setName("Modelo").addText((texto) => {
-			texto.setPlaceholder(sugestao.modelo);
-			texto.setValue(provedor.modelo);
-			texto.inputEl.addClass("srpg-input");
-			texto.onChange((valor) => {
-				this.mutar(() => void (provedor.modelo = valor.trim()));
-				atualizarResumo();
+		new Setting(bloco)
+			.setName("Modelo")
+			.setDesc(
+				gemini
+					? "Sem o prefixo “models/”. Se o Google responder 404 (modelo aposentado ou não liberado para a sua chave), use um modelo disponível, ex.: gemini-flash-latest."
+					: "Id exato do modelo no provedor.",
+			)
+			.addText((texto) => {
+				texto.setPlaceholder(sugestao.modelo);
+				texto.setValue(provedor.modelo);
+				texto.inputEl.addClass("srpg-input");
+				campoTecnico(texto.inputEl);
+				texto.onChange((valor) => {
+					editar(() => {
+						const novo = valor.trim();
+						if (novo === provedor.modelo) return false;
+						provedor.modelo = novo;
+						return true;
+					});
+				});
 			});
-		});
+		modeloEnviadoEl = bloco.createDiv({ cls: "srpg-provedor__endpoint setting-item-description" });
+		atualizarModeloEnviado();
 
-		const statusEl = bloco.createDiv({ cls: "srpg-provedor__status setting-item-description", text: descricaoValidacao(provedor) });
+		statusEl = bloco.createDiv({ cls: "srpg-provedor__status setting-item-description", text: descricaoValidacao(provedor) });
+		statusEl.setAttr("aria-live", "polite");
 
 		new Setting(bloco)
 			.setClass("srpg-provedor__acoes")
@@ -258,9 +353,11 @@ export class StudyRpgSettingTab extends PluginSettingTab {
 				botao.onClick(async () => {
 					botao.setDisabled(true);
 					botao.setButtonText("Testando…");
+					pintarStatus(`Testando… (${descricaoEndpoint(provedor)})`, null);
 					try {
-						await this.ctx.ia.testarConexao(provedor.id);
-						statusEl.setText(descricaoValidacao(provedor));
+						const resultado = await this.ctx.ia.testarConexao(provedor.id);
+						// O resultado REAL fica visível aqui (URL final + mensagem da API), não só no Notice passageiro.
+						pintarStatus(textoResultadoTeste(resultado), resultado.ok ? "ok" : resultado.motivo === "cancelado" ? null : "erro");
 					} finally {
 						botao.setDisabled(false);
 						botao.setButtonText("Testar conexão");
@@ -359,6 +456,7 @@ export class StudyRpgSettingTab extends PluginSettingTab {
 				texto.setPlaceholder("Calculo");
 				texto.setValue(regra.pasta);
 				texto.inputEl.addClass("srpg-input");
+				campoTecnico(texto.inputEl); // a pasta é comparada com o caminho exato das notas
 				texto.onChange((valor) => {
 					this.mutar(() => void (regra.pasta = valor));
 					atualizarTitulo();
@@ -392,6 +490,7 @@ export class StudyRpgSettingTab extends PluginSettingTab {
 				texto.setValue(regra.notebookUrl);
 				texto.inputEl.addClass("srpg-input");
 				texto.inputEl.setAttr("inputmode", "url");
+				campoTecnico(texto.inputEl);
 				texto.onChange((valor) => {
 					this.mutar(() => void (regra.notebookUrl = valor.trim()));
 				});

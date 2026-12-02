@@ -95,24 +95,46 @@ export function ehUrlHttp(url: unknown): url is string {
 	return typeof url === "string" && /^https?:\/\/\S+$/i.test(url.trim());
 }
 
+/** Resolve um link interno a partir da nota de origem (ver `StorageAdapter.resolverLink`). */
+export type ResolverLink = (link: string, origem: string) => string | null;
+
+/**
+ * Caminho canônico de UMA entrada de `prerequisitos`: `Pasta/Nota.md`, `Pasta/Nota` ou `[[Nota|alias]]`.
+ * Com `resolver`, links curtos como `[[Limites]]` (o formato que a interface de Propriedades do Obsidian grava)
+ * apontam para a nota real (`Calculo/Limites.md`) em vez de um `Limites.md` inexistente na raiz — que o Mapa
+ * mostraria como "⚠ Ausente" e cuja remoção apagaria um link válido. `null` se a entrada estiver vazia.
+ */
+export function caminhoDoPrerequisito(item: string, resolver?: ResolverLink, origem = ""): string | null {
+	let t = item.trim();
+	const wiki = /^\[\[(.*)\]\]$/.exec(t);
+	if (wiki) t = wiki[1];
+	t = t.split("|")[0].split("#")[0].trim();
+	if (t === "") return null;
+	if (resolver) {
+		try {
+			const resolvido = resolver(t, origem);
+			if (resolvido && /\.md$/i.test(resolvido)) return normalizarCaminho(resolvido);
+		} catch {
+			// índice indisponível: vale o caminho literal
+		}
+	}
+	let caminho = normalizarCaminho(t);
+	if (caminho === "") return null;
+	if (!/\.md$/i.test(caminho)) caminho = `${caminho}.md`;
+	return caminho;
+}
+
 /** Caminhos de pré-requisitos: aceita `Pasta/Nota.md`, `Pasta/Nota` e `[[Pasta/Nota|alias]]`; devolve `Pasta/Nota.md`. */
-export function normalizarPrerequisitos(valor: unknown): string[] {
+export function normalizarPrerequisitos(valor: unknown, resolver?: ResolverLink, origem = ""): string[] {
 	const bruto = Array.isArray(valor) ? valor : typeof valor === "string" ? [valor] : [];
 	const vistos = new Set<string>();
 	const saida: string[] = [];
 	for (const item of bruto) {
 		if (typeof item !== "string") continue;
-		let t = item.trim();
-		const wiki = /^\[\[(.*)\]\]$/.exec(t);
-		if (wiki) t = wiki[1];
-		t = t.split("|")[0].split("#")[0];
-		t = normalizarCaminho(t);
-		if (t === "") continue;
-		if (!/\.md$/i.test(t)) t = `${t}.md`;
-		if (!vistos.has(t)) {
-			vistos.add(t);
-			saida.push(t);
-		}
+		const caminho = caminhoDoPrerequisito(item, resolver, origem);
+		if (caminho === null || vistos.has(caminho)) continue;
+		vistos.add(caminho);
+		saida.push(caminho);
 	}
 	return saida;
 }
@@ -220,6 +242,7 @@ export function resolverNota(
 	regras: readonly RegraPasta[],
 	hoje: string,
 	dificuldadeSessao?: Dificuldade | null,
+	resolverLink?: ResolverLink,
 ): NotaEstudo {
 	const avisos: string[] = [];
 	const regra = regraDaPasta(caminho, regras);
@@ -244,7 +267,7 @@ export function resolverNota(
 		ultimaRevisao,
 		ultimaAvaliacaoDecaimento: normalizarDataFrontmatter(fm.ultima_avaliacao_decaimento),
 		ultimaSessaoId: limparTexto(fm.ultima_sessao_id),
-		prerequisitos: normalizarPrerequisitos(fm.prerequisitos),
+		prerequisitos: normalizarPrerequisitos(fm.prerequisitos, resolverLink, normalizarCaminho(caminho)),
 		notebookUrl: resolverNotebook(fm, regra),
 		hp: calcularHp(hoje, ultimaRevisao, nivelDominio),
 		avisos,

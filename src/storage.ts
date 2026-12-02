@@ -115,6 +115,10 @@ export class ArmazenamentoSerial implements StorageAdapter {
 	listStudyNotes(): Promise<string[]> {
 		return this.base.listStudyNotes();
 	}
+
+	resolverLink(link: string, origem: string): string | null {
+		return this.base.resolverLink ? this.base.resolverLink(link, origem) : null;
+	}
 }
 
 /* ------------------------------- Estado padrão ----------------------------- */

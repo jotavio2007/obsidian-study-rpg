@@ -138,7 +138,23 @@ describe("T1 — HTTP exclusivamente via requestUrl com throw:false", () => {
 				assert.match(codigo.slice(inicio, fim + 1), /\bthrow:\s*false\b/, `${nome}: requestUrl sem throw: false`);
 			}
 		}
-		assert.ok(chamadas >= 2, `esperava ao menos 2 chamadas (ai.ts e main.ts), achei ${chamadas}`);
+		assert.ok(chamadas >= 1, `esperava ao menos a chamada real de main.ts, achei ${chamadas}`);
+	});
+
+	it("ai.ts: UMA montagem de requisição (URL + cabeçalhos + corpo, com throw: false) usada pelo teste de conexão e pela geração", () => {
+		const ai = semComentarios(ler("src/ai.ts"));
+		assert.equal((ai.match(/\.requestUrl\(/g) ?? []).length, 1, "um único ponto de envio HTTP");
+		const inicio = ai.indexOf("export function montarRequisicaoChat(");
+		assert.ok(inicio >= 0, "montarRequisicaoChat existe");
+		const fim = ai.indexOf("\n}\n", inicio);
+		assert.match(ai.slice(inicio, fim), /\bthrow:\s*false\b/, "a requisição montada declara throw: false");
+		// definição + "Testar conexão" (executarTeste) + geração (tentarProvedor)
+		assert.equal((ai.match(/\bmontarRequisicaoChat\(/g) ?? []).length, 3);
+		for (const metodo of ["private async executarTeste(", "private async tentarProvedor<T>("]) {
+			const corpo = ai.slice(ai.indexOf(metodo), ai.indexOf("\n\t}\n", ai.indexOf(metodo)));
+			assert.match(corpo, /montarRequisicaoChat\(provedor, corpo\)/, `${metodo} usa o construtor único`);
+			assert.match(corpo, /this\.enviar\(montagem\.req\)/, `${metodo} envia a requisição montada`);
+		}
 	});
 
 	it("o tipo HttpRequest só aceita `throw: false` (erro em tempo de compilação para outro valor)", () => {
@@ -257,6 +273,7 @@ describe("T7 — alvos de toque >= 44px × 44px e layout para Android", () => {
 	it("resumo de <details> (provedores/regras) e textarea também respeitam a altura mínima", () => {
 		assert.ok(px(declaracaoDe(css.topo, ".srpg-provedor__resumo", "min-height")) >= 44);
 		assert.ok(px(declaracaoDe(css.topo, ".srpg-grupo__resumo", "min-height")) >= 44);
+		assert.ok(px(declaracaoDe(css.topo, ".srpg-detalhes-ia__resumo", "min-height")) >= 44);
 		assert.ok(px(declaracaoDe(css.topo, ".srpg-textarea", "min-height")) >= 44);
 		assert.ok(px(declaracaoDe(css.topo, ".srpg-btn--sessao", "min-height")) >= 44);
 	});
@@ -308,6 +325,30 @@ describe("T7 — alvos de toque >= 44px × 44px e layout para Android", () => {
 		assert.ok(botoes >= 2);
 		// criarBotao é o ponto único dos demais botões e sempre aplica `srpg-btn`.
 		assert.match(semComentarios(ler("src/view.ts")), /const classes = \["srpg-btn"\]/);
+	});
+});
+
+describe("Android — campos técnicos e código-fonte sem caracteres invisíveis", () => {
+	it("URL base, chave, modelo, pasta e links usam campoTecnico (sem autocapitalização/autocorreção)", () => {
+		const settings = semComentarios(ler("src/settings.ts"));
+		assert.match(settings, /setAttribute\("autocapitalize", "off"\)/);
+		assert.match(settings, /setAttribute\("autocorrect", "off"\)/);
+		assert.match(settings, /spellcheck = false/);
+		for (const campo of ["URL base", "Chave de API", "Modelo"]) {
+			const inicio = settings.indexOf(`.setName("${campo}")`);
+			assert.ok(inicio >= 0, campo);
+			const bloco = settings.slice(inicio, settings.indexOf("texto.onChange", inicio));
+			assert.match(bloco, /campoTecnico\(texto\.inputEl\)/, `${campo} sem campoTecnico`);
+		}
+		assert.ok((settings.match(/campoTecnico\(texto\.inputEl\)/g) ?? []).length >= 5, "pasta e link do NotebookLM das regras também");
+		assert.ok((semComentarios(ler("src/modal.ts")).match(/campoTecnico\(texto\.inputEl\)/g) ?? []).length >= 3, "pasta e links dos modais");
+	});
+
+	it("nenhum arquivo do plugin contém caracteres invisíveis literais (ZWSP, BOM, U+2028…), que quebram regex e comparações", () => {
+		const invisiveis = [0x00ad, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2028, 0x2029, 0x2060, 0xfeff].map((c) => String.fromCharCode(c));
+		for (const { nome, texto } of [...fontesDoPlugin(), { nome: "styles.css", texto: ler("styles.css") }]) {
+			for (const c of invisiveis) assert.equal(texto.includes(c), false, `${nome}: U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}`);
+		}
 	});
 });
 

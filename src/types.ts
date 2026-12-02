@@ -124,6 +124,11 @@ export interface StorageAdapter {
 	readFrontMatter(caminho: string): Promise<FrontMatter | null>;
 	/** Superconjunto seguro dos caminhos `.md` que podem conter metadados do plugin. */
 	listStudyNotes(): Promise<string[]>;
+	/**
+	 * Resolve um link interno (`Limites`, `Pasta/Nota`, o alvo de um `[[wikilink]]`) como o Obsidian faz, a partir
+	 * da nota `origem`; `null` se não houver destino. Opcional: sem ele, vale o caminho literal.
+	 */
+	resolverLink?(link: string, origem: string): string | null;
 }
 
 /**
