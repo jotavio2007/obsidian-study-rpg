@@ -1,6 +1,6 @@
 {
   "name": "obsidian-study-rpg",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Study RPG & Cockpit de Estudos para o Obsidian: XP, níveis, streak, revisão espaçada, desafios com IA e mapa de pré-requisitos.",
   "main": "main.js",
   "scripts": {

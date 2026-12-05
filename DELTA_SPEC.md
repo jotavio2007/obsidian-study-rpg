@@ -418,3 +418,145 @@ Todas as chamadas reutilizam `callAIProvider` da `v1.1.1`, extraem JSON com pars
    * `feynmanPerguntas.length === 3` sempre que `faseAtual === "FEYNMAN"`.
    * `srpg_dominio` e `blocosConcluidosDesdeUltimoGate` nunca incrementam se `mecanica !== "OK"` ou `conceito !== "OK"`.
    * Sessão recuperada de `AGUARDANDO_RETESTE` até `CONCLUIDO` recebe os componentes restantes (`XP_BONUS`, `DOMINIO`, `HP_100`) sem duplicar `XP_SLOT` já concluídos ou em voo na `outbox`.
+
+---
+
+# DELTA_SPEC.md — Obsidian Study RPG (v1.2.0 → v1.3.0)
+## Orquestrador Híbrido Local-First, Memória IA, Chamada Multimodal, Blocos 3D e Treino & Rotina
+
+Esta seção registra o delta da v1.3.0 sobre a v1.2.0. `SCHEMA_VERSION` continua `2`; `minAppVersion`
+continua `1.4.4`. Nenhuma API nova entrou no código do plugin; o backend Python (`termux-backend/`) não
+ganhou rotas novas nesta versão (a rota ROT é servida pelo coordenador local via `POST /v1/chat` — o
+backend não expõe `/v1/rot`).
+
+### 1. Orquestrador híbrido local-first (`src/orquestrador.ts`, `src/ai.ts`, `src/settings.ts`, `main.ts`)
+
+1. **Seletor Local / Auto / Nuvem** (`orchestratorMode`) + `enableCloudPlanner` nas configurações; todos os
+   controles novos usam `.srpg-btn--v13` (≥ 48px).
+2. **Privacidade fail-closed:** `isPrivate` default `true`; o cabeçalho `X-Provider-Keys` é omitido sempre
+   que `isPrivate !== false` ou `orchestratorMode === "local"`.
+3. **fallback-ts** (`src/ai.ts` / `src/orquestrador.ts`): acionado exclusivamente quando
+   `orchestratorMode === "auto"`, `isPrivate === false` e `127.0.0.1:8000` está inacessível, com orçamento
+   próprio de 30 s (`deadlineMs`) e teto atômico de 2 chamadas externas (`externalCallsCount < 2`) com
+   reserva pré-abertura. O modo `"local"` falha explicitamente, sem fallback nuvem. `requestUrl()` não
+   possui `AbortSignal` nativo; chamadas iniciadas mantêm a cota consumida e respostas tardias são
+   descartadas por `requestEpoch`.
+4. **Polling paralelo e cancelamento:** `GET /v1/status?taskId=<uuid>` via `plugin.registerInterval()`,
+   sem duplicar inferência; o estado terminal do backend é a fonte de verdade. Espera do cliente: 35.000 ms
+   (nuvem) / 120.000 ms (local). Na expiração, dispara `POST /v1/cancel` e mantém o polling visual por até
+   15.000 ms durante `cancel_requested`, sem declarar `"cancelled"` no cliente.
+5. **Token Termux** (`src/settings.ts`): `crypto.getRandomValues` (64 hex) + botão *Copiar comando seguro*
+   (`stty -echo` / `read -rs` + `trap`, `umask 077`, `.tmp` → `chmod 0600` → `~/.orquestrador_token`,
+   `unset TOKEN`, validação de `0600`). O token vive só na memória da sessão, nunca em `data.json`. A nota
+   no código registra que o procedimento não é apagamento criptográfico de RAM.
+6. **Invariante preservada:** `src/ai.ts` mantém o ponto único de envio HTTP (1 `.requestUrl(`); o
+   `ClienteOrquestrador` vive em `src/orquestrador.ts` e importa `comTimeout` / `TimeoutIA` e
+   `montarRequisicaoChat` de `src/ai.ts`.
+
+### 2. Sync RAG (`src/storage.ts`, `main.ts`)
+
+1. `srpg_id` via `frontmatterQueues`; reserva de `nextSyncRevision` serializada por mutex com guarda
+   monotônica `max(persistido, carregado)`, persistida na mesma operação durável (ou antes) de enfileirar a
+   operação, reutilizando `validarDocRevision` de `src/contract-validator.ts` (sem duplicar a regra).
+2. `pendingDeletionDocIds` persistente; `POST /v1/rag/reindex` (`action: "invalidate"`) ao alterar nota
+   Markdown elegível durante reindexação ativa, ignorando `_Memoria_IA/`, `.obsidian/`, binários e gravações
+   de `srpg_id` feitas pelo próprio sincronizador (janela de 10 s, sem loop de autoinvalidação). Manifesto
+   paginado contíguo apenas para `isPrivate === false`.
+
+### 3. Memória IA (`src/memoria-ia.ts`)
+
+1. `TOKEN_BUDGETS` (500 tokens por arquivo); `_Memoria_IA/` com `memoria_tutor.md`, `memoria_coder.md`,
+   `perfil_treino_rotina.md` e `contexto_ativo.md`, teto estrito de 500 tokens persistidos.
+2. `compactionLocks` por arquivo; compactação pós-commit assíncrona (~3.000 tokens de entrada → ≤ 500
+   tokens), via Orquestrador com fallback extrativo local. Todo arquivo carrega o cabeçalho "dado, não
+   instrução".
+
+### 4. Chamada e Tutor Multimodal (`src/modal-call.ts`, `src/notas.ts`, `src/ai-kumon-feynman.ts`)
+
+1. **Modal de chamada:** modo Offline força `isPrivate: true` e `orchestratorMode: "local"`; `getUserMedia`
+   separado áudio/vídeo com fallback só-áudio; câmera traseira padrão, frame máx. 768px; cleanup total ao
+   fechar (`POST /v1/cancel`, stop de tracks, `await audioCtx.close()`, revogação de Blob URLs);
+   `visibilitychange` desliga a câmera e pausa o VAD sem envio parcial; VAD silêncio ~1,2 s + barge-in
+   energético; cache LRU ≤ 10.485.760 bytes (10 MiB).
+2. **Tutor multimodal:** `[SEM_LEITURA_VISUAL]` substituído por `ParteConteudo[]` (≤ 1280px, JPEG 0.82,
+   ≤ 2 MiB, máx. 4 imagens; o que não couber vira marcador com motivo). *Ouvir Explicação* via
+   `/v1/audio/speak`, com `window.speechSynthesis` como fallback local quando `ttsFallback: true` (degrade
+   silencioso se o WebView não expuser vozes). `qwen3-tts:0.6b` segue fora do Ollama (`incompatible_task`).
+
+### 5. Blocos 3D `mol3d` / `sim3d` (`src/visual-3d.ts`, `src/engine-visual.ts`, `main.ts`)
+
+1. **Processadores:** `mol3d` e `sim3d` via `registerMarkdownCodeBlockProcessor` com `MarkdownRenderChild` +
+   `ctx.addChild()` e cleanup total no `onunload()`; botões `.srpg-btn--v13` (48px), `touch-action: none`
+   nos canvases, ícones Lucide via `setIcon` com fallback de rótulo.
+2. **Bundles verificados:** 3Dmol.js v2.4.2 standalone sem jQuery
+   (`https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js`, 513.564 bytes, SHA-256
+   `06b6d2fc7d418e8bef62a32cca44373ff21b2b787bd377613dd4039394a4e9ff`) e Three.js r170
+   (`https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js`, 691.648 bytes, SHA-256
+   `08fd7545d13d2c7fb65ab691530a802dafefd638596501854f267d0fb13c39e7`); teto de 5.242.880 bytes (5 MiB)
+   por bundle. Os hashes foram calculados dos bundles baixados (jsdelivr e unpkg devolveram bytes
+   idênticos para o 3Dmol.js); a pinagem TOFU está documentada no código como **não equivalente a
+   proveniência upstream independente**. Three.js r170 não tem build UMD (removido no r160): o módulo ES é
+   carregado por `import()` dinâmico de Blob URL, nunca `eval`/`Function`; `REVISION === "170"` é validado
+   no carregamento.
+3. **Download sob demanda:** `.obsidian/plugins/obsidian-study-rpg/libs/` via `Vault.adapter`
+   (`.tmp` → valida SHA-256 e tamanho → substitui; recuperação de `.tmp` órfãos no `onload`; fallback
+   offline legível com *Tentar novamente*).
+4. **WebGLContextPool (singleton global, máx. 2 contextos ativos):** mutex de aquisição, prioridade via
+   `IntersectionObserver` + interação recente (fallback FIFO). Ao entrar o 3º bloco, gera snapshot PNG do
+   menos prioritário e chama `disposeScene()`; a restauração renderiza o 1º quadro antes de ocultar o PNG
+   (sem flicker); `loseContext()` apenas no descarte definitivo.
+5. **Parsers, limites e segurança:** `mol3d` (XYZ, PDB, SMILES via `POST /v1/chem/3d` — a rota
+   `/v1/chem/3d/cache` não existe; o "cache" é o cache local de SDF do backend) e `sim3d` (JSON
+   declarativo com allowlist estrita). Rejeita JSON inválido, NaN, Infinity, `<script>`, strings
+   > 102.400 bytes, profundidade > 10, arrays > 5.000, átomos > 2.000, propriedades desconhecidas e
+   `eval(`/`new Function(`. Perfil mobile leve automático para > 500 átomos.
+6. **XP visual via outbox:** `id: <blocoId>` (`^[a-zA-Z0-9_-]{1,48}$`, unicidade por `docId` — duplicata
+   explícita falha a validação e bloqueia o XP); sem ID explícito,
+   `<sha256_12_canonico>:<occurrenceIndex>` (dependência de ordem entre blocos idênticos documentada).
+   Efeito `visual:<docId>:<blocoId>:<YYYY-MM-DD>` como `APLICAR_RECOMPENSA` xp=5 via outbox
+   (1/bloco/dia), teto de 5/dia guardado no motor e no destino. Nenhuma escrita direta de XP.
+
+### 6. Treino & Rotina (`src/engine-rotina.ts`, `src/rotina-persistencia.ts`, `src/modal-rotina.ts`, `src/guardrail-rot.ts`, `src/ditado-offline.ts`)
+
+1. **Motor puro:** `dispatchRotina(estado, action) -> { nextState, effects }` 100% puro (zero I/O, rede,
+   timers ou APIs do Obsidian); datas civis estritas via `src/dates.ts` (nunca `toISOString()`). Sessão
+   com `sessionId`, `startedAtMs`, `civilStartDate` imutável, `referenceTimezone`,
+   `state: "active" | "paused" | "completed" | "abandoned"` e `processedEventIds`. XP e streak
+   contabilizados sempre na `civilStartDate`. Valores de XP (decisão da Fase 4, não constavam no v55):
+   série +5, teto 10/sessão, conclusão +20.
+2. **Atomicidade e recuperação (outbox):** `processedEventIds` e outbox no mesmo commit durável quando
+   possível; no fallback não-atômico, o efeito é persistido na outbox **antes** de marcar o evento em
+   `processedEventIds`, com `effectId` determinístico `rotina:<sessionId>:<eventId>`; na recuperação,
+   pendentes são reenviados com idempotência no destino.
+3. **Memória:** `_Memoria_IA/perfil_treino_rotina.md` recebe apêndice datado respeitando `compactionLocks`
+   e o teto de 500 tokens da Fase 2.
+4. **Ditado offline:** `.draft_audio.bin` + `.draft_audio.meta.json` via `Vault.adapter` (`.tmp`
+   verificado), limite 3.145.728 bytes (3 MiB), TTL 86.400.000 ms (24 h via `createdAtMs`); a recuperação
+   limpa órfãos/incompletos sem apagar par íntegro em erro transitório. Nesta versão o ditado só persiste
+   o rascunho offline — **sem transcrição**.
+5. **Guardrail clínico fail-closed (rota ROT):** pré-filtro determinístico de entrada (normalizado sem
+   acentos/stems/sinônimos coloquiais) + pós-validador determinístico independente na saída do modelo. Se
+   detectar conteúdo clínico proibido (prescrição de substâncias, fármacos, hormônios, dosagens),
+   recomendação insegura de carga/progressão diante de sinal de alerta, JSON inválido ou `alerta_clinico`
+   ausente/`false`, o conteúdo bloqueado do modelo é substituído **integralmente** por uma resposta segura
+   padronizada (o trecho bloqueado nunca coexiste na resposta), `alerta_clinico` é forçado para `true` e
+   recomendações de carga/progressão são bloqueadas até avaliação profissional. O guardrail é validação
+   determinística de texto/JSON, não diagnóstico médico.
+6. **UI mobile-first:** cartão *Treino & Rotina* no Cockpit; modal com `max-height: 85dvh`,
+   `flex-wrap: wrap`, botões `.srpg-btn--v13` (≥ 48px) e `setIcon` com fallback.
+
+### 7. Validação da v1.3.0 e pendências conhecidas
+
+1. **Validado nesta VM Linux:** `npm test` — 815 testes, 815 pass, 0 fail (207 suites); `npm run build`
+   (exit 0); Python `python -m unittest discover -s termux-backend -p "test_*.py"` — 89 OK (1 skip ONNX)
+   no venv e 33 OK (4 skips) no sistema; `bash -n` nos scripts do backend; smoke real do download
+   verificado dos bundles 3D (hashes pinados, reutilização da cópia local, promoção de `.tmp` órfão
+   válido). Progressão de testes: 471 (baseline Fase 0) → 523 → 624 → 693 → 738 → 809 → 815. Paridade
+   de 100% das 101 fixtures de contrato (`termux-backend/contract_fixtures.json`) contra `models.py` e
+   `src/contract-validator.ts`.
+2. **Pendências conhecidas — NÃO validado em hardware real (Android / Galaxy Tab S11 / Termux):**
+   instalar/carregar o plugin no Obsidian Android; renderização 3D real (pool de 2 contextos WebGL,
+   snapshot e restauração sem flicker na GPU/WebView do tablet); `getUserMedia`, VAD e barge-in em
+   hardware real; `window.speechSynthesis` e vozes no WebView Android; backend Termux com Ollama real;
+   instalação via BRAT e download das libs no dispositivo; ditado offline com áudio real do
+   `MediaRecorder`; rota ROT com saída real do modelo; alvos de toque de 48 px na tela real.

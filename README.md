@@ -5,6 +5,41 @@ streak com escudos e dia de folga, revisão espaçada com "HP" por nota, missõe
 (Kumon, Feynman e Prova) e, desde a v1.2.0, o **Tutor Kumon-Feynman**. O contrato técnico está em [`SPEC.md`](SPEC.md)
 e as mudanças da v1.2.0 em [`DELTA_SPEC.md`](DELTA_SPEC.md).
 
+## Novidades da v1.3.0
+
+- **Orquestrador híbrido local-first**: seletor Local / Auto / Nuvem e `enableCloudPlanner` em
+  *Configurações → Study RPG*. `isPrivate` é `true` por padrão (fail-closed); as chaves de provedor
+  (`X-Provider-Keys`) nunca são enviadas quando privado ou em modo Local. O `fallback-ts` só dispara em modo
+  Auto + público + backend local inacessível, com orçamento próprio de 30 s e teto atômico de 2 chamadas
+  externas. Polling paralelo de `GET /v1/status?taskId=<uuid>` sem duplicar inferência; espera de 35 s
+  (nuvem) / 120 s (local); expiração dispara `POST /v1/cancel`.
+- **Token Termux**: geração com `crypto.getRandomValues` e botão *Copiar comando seguro* (grava
+  `~/.orquestrador_token` com `chmod 0600`).
+- **Sync RAG**: `srpg_id` via frontmatter, `nextSyncRevision` com reserva serializada por mutex e guarda
+  monotônica, `pendingDeletionDocIds` persistente e invalidação de reindex sem loop de autoinvalidação.
+- **Memória IA** (`_Memoria_IA/`): `memoria_tutor.md`, `memoria_coder.md`, `perfil_treino_rotina.md` e
+  `contexto_ativo.md`, teto estrito de 500 tokens persistidos por arquivo e compactação pós-commit.
+- **Chamada multimodal**: modal de chamada com o Tutor (áudio/vídeo com fallback só-áudio, VAD com barge-in,
+  cache LRU de 10 MiB) e tutor multimodal com imagens (`ParteConteudo[]`, até 1280px, JPEG 0.82, até 2 MiB)
+  e *Ouvir Explicação* com `window.speechSynthesis` quando o backend sinaliza `ttsFallback`.
+- **Blocos 3D `mol3d` / `sim3d`**: moléculas (XYZ, PDB, SMILES via backend) e simulações JSON declarativas,
+  com pool global de no máximo 2 contextos WebGL (snapshot PNG do menos prioritário ao entrar o 3º bloco) e
+  download sob demanda dos bundles verificados por SHA-256 (3Dmol.js v2.4.2 e Three.js r170) em
+  `.obsidian/plugins/obsidian-study-rpg/libs/`. XP visual via outbox: 1/bloco/dia, teto de 5/dia.
+- **Treino & Rotina**: cartão no Cockpit e motor puro (`src/engine-rotina.ts`) com sessão
+  (`active` / `paused` / `completed` / `abandoned`), XP e streak sempre na `civilStartDate`, outbox com
+  `effectId` determinístico `rotina:<sessionId>:<eventId>`, **guardrail clínico fail-closed na rota ROT**
+  (pré-filtro + pós-validador determinísticos; conteúdo clínico proibido é substituído integralmente por
+  resposta segura padronizada) e **ditado offline** (até 3 MiB, TTL de 24 h).
+
+**Validação da v1.3.0 — o que foi testado e o que falta:** na VM Linux foram executados `npm test`
+(815 testes, 0 falha), `npm run build` e a suíte Python do `termux-backend` (89 testes no venv, 33 no
+sistema), além de smoke real do download verificado dos bundles 3D. **Pendências conhecidas, não validadas
+em hardware real:** plugin no Obsidian Android (Galaxy Tab S11), renderização 3D real (pool WebGL, snapshot
+e restauração na GPU/WebView do tablet), `getUserMedia`/VAD/barge-in, `speechSynthesis` e vozes no WebView
+Android, backend Termux com Ollama real, instalação via BRAT, ditado offline com áudio real, rota ROT com
+saída real do modelo e alvos de toque de 48 px na tela real.
+
 ## Instalação (Android / BRAT)
 
 1. Instale o plugin **BRAT** (Obsidian42 - BRAT) no Obsidian.
