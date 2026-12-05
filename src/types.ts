@@ -730,6 +730,10 @@ export const LIMITE_IMAGEM_BYTES = 2_097_152;
 export const LIMITE_IMAGEM_PIXELS = 16_777_216;
 /** Máximo de imagens por requisição. */
 export const MAX_IMAGENS = 4;
+/** Lado máximo da imagem enviada ao Tutor (v1.3.0, Fase 2): 1280 px. */
+export const LIMITE_DIMENSAO_IMAGEM_PX = 1280;
+/** Qualidade JPEG da imagem enviada ao Tutor (v1.3.0, Fase 2): 0.82. */
+export const QUALIDADE_JPEG_TUTOR = 0.82;
 /** Áudio decodificado: 3 MiB. */
 export const LIMITE_AUDIO_BYTES = 3_145_728;
 /** Máximo de partes de áudio por requisição. */
@@ -853,3 +857,16 @@ export interface SessaoRotina {
 	state: EstadoSessaoRotina;
 	processedEventIds: string[];
 }
+
+/* ========================================================================== */
+/* v1.3.0 — Fase 2: cliente do Orquestrador, chamada e memória (PROMPT v55)    */
+/* ========================================================================== */
+
+/** Rotas do backend que aceitam tarefa rastreada (`taskId` + polling de status). */
+export type RotaOrquestrador = "chat" | "call_turn" | "doc_parse" | "transcribe" | "speak" | "chem_3d";
+
+/** Estado de uma chamada de voz/vídeo com o Tutor (src/modal-call.ts). */
+export type EstadoChamada = "inativa" | "ouvindo" | "pensando" | "falando" | "encerrada";
+
+/** Origem da fala de uma explicação ("Ouvir Explicação"). */
+export type OrigemFala = "backend" | "speechSynthesis" | "indisponivel";

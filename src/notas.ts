@@ -6,7 +6,17 @@
 import { normalizarDataFrontmatter } from "./dates";
 import { removerFrontMatter } from "./frontmatter";
 import { calcularHp, clampNivelDominio } from "./math";
-import type { Dificuldade, FrontMatter, FrontmatterUpdatePayload, RegraPasta, StatusValidacao, StorageAdapter } from "./types";
+import type {
+	Dificuldade,
+	FrontMatter,
+	FrontmatterUpdatePayload,
+	MimeImagem,
+	ParteConteudo,
+	RegraPasta,
+	StatusValidacao,
+	StorageAdapter,
+} from "./types";
+import { LIMITE_IMAGEM_BYTES, MAX_IMAGENS } from "./types";
 
 export const DIFICULDADES: readonly Dificuldade[] = ["facil", "media", "dificil"];
 
@@ -420,4 +430,111 @@ export function prepararTextoParaIA(texto: string, notaPath: string, resolver?: 
 	saida = saida.replace(/!\[[^\]\n]*\]\([^)\n]*\)/g, MARCADOR_SEM_LEITURA_VISUAL);
 	saida = saida.replace(/<img\b[^>]*>/gi, MARCADOR_SEM_LEITURA_VISUAL);
 	return saida;
+}
+
+/* ------------------- Conteúdo multimodal para o Tutor (Fase 2) ------------ */
+
+const MIME_POR_EXTENSAO: Readonly<Record<string, MimeImagem>> = {
+	png: "image/png",
+	jpg: "image/jpeg",
+	jpeg: "image/jpeg",
+	webp: "image/webp",
+};
+
+/** Base64 de bytes sem depender de `Buffer` (funciona no navegador e no Node). */
+export function base64DeBytes(bytes: Uint8Array): string {
+	let binario = "";
+	const passo = 0x8000;
+	for (let i = 0; i < bytes.length; i += passo) {
+		binario += String.fromCharCode(...bytes.subarray(i, i + passo));
+	}
+	return btoa(binario);
+}
+
+export interface DepsConteudoMultimodal {
+	/** Resolve o embed para o caminho real no vault (`null` = não encontrado). */
+	resolver?: ResolverEmbed;
+	/** Lê os bytes do arquivo de imagem (`null` = ilegível). */
+	lerBinario?: (caminho: string) => Promise<Uint8Array | null>;
+	/**
+	 * Redimensiona a imagem (≤1280px, JPEG 0.82) no runtime real (canvas).
+	 * Sem ele, a imagem vai no tamanho original quando couber no teto de 2 MiB.
+	 */
+	redimensionar?: (bytes: Uint8Array, mime: MimeImagem) => Promise<{ bytes: Uint8Array; mime: MimeImagem; larguraPx: number; alturaPx: number } | null>;
+}
+
+/**
+ * Conteúdo multimodal de uma nota para o Tutor (substitui o
+ * `[SEM_LEITURA_VISUAL]` do texto puro): o texto vira partes `texto` e cada
+ * imagem resolvida vira uma parte `imagem` (≤1280px, JPEG 0.82 quando há
+ * `redimensionar`, ≤2 MiB, máx. 4 por requisição). Imagens que não podem ser
+ * lidas, excedem o teto ou passam do limite de 4 viram marcador textual com
+ * o motivo — nunca quebram o turno.
+ */
+export async function prepararConteudoMultimodalParaIA(
+	texto: string,
+	notaPath: string,
+	deps: DepsConteudoMultimodal = {},
+): Promise<ParteConteudo[]> {
+	const semFm = removerFrontMatter(typeof texto === "string" ? texto : "");
+	const partes: ParteConteudo[] = [];
+	let textoAtual = "";
+	const descarregarTexto = (): void => {
+		if (textoAtual !== "") {
+			partes.push({ tipo: "texto", texto: textoAtual });
+			textoAtual = "";
+		}
+	};
+	let imagens = 0;
+	const tratarImagem = async (alvo: string, origem: "embed" | "markdown" | "html"): Promise<void> => {
+		const nome = nomeArquivo(alvo.split("|")[0].split("#")[0].trim());
+		const destino = origem === "embed" && deps.resolver ? (() => { try { return deps.resolver?.(alvo, notaPath) ?? null; } catch { return null; } })() : origem === "embed" ? null : alvo;
+		const extensao = extensaoDe(destino ?? "");
+		const mime = MIME_POR_EXTENSAO[extensao];
+		if (destino === null || mime === undefined) {
+			textoAtual += `${MARCADOR_SEM_LEITURA_VISUAL} (imagem não encontrada: ${nome})`;
+			return;
+		}
+		if (imagens >= MAX_IMAGENS) {
+			textoAtual += `${MARCADOR_SEM_LEITURA_VISUAL} (imagem além do limite de ${MAX_IMAGENS} por requisição: ${nome})`;
+			return;
+		}
+		const bytes = deps.lerBinario ? await deps.lerBinario(destino).catch(() => null) : null;
+		if (bytes === null) {
+			textoAtual += `${MARCADOR_SEM_LEITURA_VISUAL} (imagem ilegível: ${nome})`;
+			return;
+		}
+		if (bytes.length > LIMITE_IMAGEM_BYTES) {
+			textoAtual += `${MARCADOR_SEM_LEITURA_VISUAL} (imagem acima de 2 MiB: ${nome})`;
+			return;
+		}
+		let final = { bytes, mime, larguraPx: undefined as number | undefined, alturaPx: undefined as number | undefined };
+		if (deps.redimensionar) {
+			const red = await deps.redimensionar(bytes, mime).catch(() => null);
+			if (red !== null) final = { bytes: red.bytes, mime: red.mime, larguraPx: red.larguraPx, alturaPx: red.alturaPx };
+		}
+		descarregarTexto();
+		partes.push({
+			tipo: "imagem",
+			mime: final.mime,
+			image_base64: base64DeBytes(final.bytes),
+			...(final.larguraPx !== undefined ? { larguraPx: final.larguraPx } : {}),
+			...(final.alturaPx !== undefined ? { alturaPx: final.alturaPx } : {}),
+		});
+		imagens++;
+	};
+
+	const padrao = /(!\[\[([^\]\n]*)\]\])|(!\[[^\]\n]*\]\(([^)\n]*)\))|(<img\b[^>]*>)/gi;
+	let ultimo = 0;
+	let match: RegExpExecArray | null;
+	while ((match = padrao.exec(semFm)) !== null) {
+		textoAtual += semFm.slice(ultimo, match.index);
+		if (match[2] !== undefined) await tratarImagem(match[2], "embed");
+		else if (match[4] !== undefined) await tratarImagem(match[4], "markdown");
+		else textoAtual += `${MARCADOR_SEM_LEITURA_VISUAL} (imagem HTML sem arquivo resolvível)`;
+		ultimo = match.index + match[0].length;
+	}
+	textoAtual += semFm.slice(ultimo);
+	descarregarTexto();
+	return partes.length === 0 ? [{ tipo: "texto", texto: "" }] : partes;
 }

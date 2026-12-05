@@ -115,6 +115,13 @@ export class ElementoFalso {
 		for (const c of classes) this.classes.delete(c);
 	}
 
+	toggleClass(classe: string, forcar?: boolean): void {
+		const presente = this.classes.has(classe);
+		const alvo = forcar === undefined ? !presente : forcar;
+		if (alvo) this.classes.add(classe);
+		else this.classes.delete(classe);
+	}
+
 	hasClass(classe: string): boolean {
 		return this.classes.has(classe);
 	}
@@ -183,11 +190,44 @@ export class TextAreaFalsa extends ElementoFalso {
 	}
 }
 
-export const documentoFalso: { activeElement: ElementoFalso | null; body: ElementoFalso; createElement(tag: string): ElementoFalso } = {
+export const documentoFalso: {
+	activeElement: ElementoFalso | null;
+	body: ElementoFalso;
+	createElement(tag: string): ElementoFalso;
+	visibilityState: "visible" | "hidden";
+	hidden: boolean;
+	addEventListener(tipo: string, ouvinte: (evento: { type: string }) => void): void;
+	removeEventListener(tipo: string, ouvinte: (evento: { type: string }) => void): void;
+	disparar(tipo: string): void;
+} = {
 	activeElement: null,
 	body: new ElementoFalso("body"),
 	createElement: (tag: string) => (tag === "textarea" ? new TextAreaFalsa() : new ElementoFalso(tag)),
+	visibilityState: "visible",
+	hidden: false,
+	addEventListener(tipo: string, ouvinte: (evento: { type: string }) => void): void {
+		const lista = (documentoFalso as unknown as { ouvintes: Map<string, Array<(evento: { type: string }) => void>> }).ouvintes;
+		lista.set(tipo, [...(lista.get(tipo) ?? []), ouvinte]);
+	},
+	removeEventListener(tipo: string, ouvinte: (evento: { type: string }) => void): void {
+		const lista = (documentoFalso as unknown as { ouvintes: Map<string, Array<(evento: { type: string }) => void>> }).ouvintes;
+		lista.set(tipo, (lista.get(tipo) ?? []).filter((o) => o !== ouvinte));
+	},
+	disparar(tipo: string): void {
+		const lista = (documentoFalso as unknown as { ouvintes: Map<string, Array<(evento: { type: string }) => void>> }).ouvintes;
+		for (const ouvinte of lista.get(tipo) ?? []) ouvinte({ type: tipo });
+	},
 };
+
+/** Ouvintes de `documentoFalso` (visibilidade etc.), instalados por `addEventListener`. */
+(documentoFalso as unknown as { ouvintes: Map<string, Array<(evento: { type: string }) => void>> }).ouvintes = new Map();
+
+/** Define o estado de visibilidade do documento falso e dispara `visibilitychange` quando muda. */
+export function definirVisibilidadeFalsa(visivel: boolean): void {
+	documentoFalso.visibilityState = visivel ? "visible" : "hidden";
+	documentoFalso.hidden = !visivel;
+	documentoFalso.disparar("visibilitychange");
+}
 
 /** Instala o DOM falso nos globais usados pela UI (`document`, `HTMLTextAreaElement`). Idempotente. */
 export function instalarDomFalso(): void {
@@ -378,4 +418,248 @@ export function instalarAudioFalso(): void {
 	const globais = globalThis as unknown as Record<string, unknown>;
 	globais.AudioContext = AudioContextFalso;
 	globais.AnalyserNode = AnalyserNodeFalso;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Dublês da v1.3.0 (Fase 2): `Setting`/`PluginSettingTab`/`debounce` e fala   */
+/* -------------------------------------------------------------------------- */
+
+export interface ControleDropdownFalso {
+	tipo: "dropdown";
+	opcoes: Array<{ valor: string; rotulo: string }>;
+	valor: string;
+	selectEl: ElementoFalso;
+	aoMudar: ((valor: string) => void) | null;
+}
+
+export interface ControleTextoFalso {
+	tipo: "texto";
+	valor: string;
+	placeholder: string;
+	inputEl: ElementoFalso;
+	aoMudar: ((valor: string) => void) | null;
+}
+
+export interface ControleBotaoFalso {
+	tipo: "botao";
+	texto: string;
+	buttonEl: ElementoFalso;
+	aoClicar: (() => void | Promise<void>) | null;
+	desabilitado: boolean;
+}
+
+export type ControleSettingFalso = ControleDropdownFalso | ControleTextoFalso | ControleBotaoFalso;
+
+type ApiDropdown = {
+	addOption(valor: string, rotulo: string): ApiDropdown;
+	setValue(valor: string): ApiDropdown;
+	onChange(fn: (valor: string) => void): ApiDropdown;
+	selectEl: ElementoFalso;
+};
+
+type ApiTexto = {
+	setPlaceholder(texto: string): ApiTexto;
+	setValue(valor: string): ApiTexto;
+	onChange(fn: (valor: string) => void): ApiTexto;
+	inputEl: ElementoFalso;
+};
+
+type ApiBotao = {
+	setButtonText(texto: string): ApiBotao;
+	setDisabled(desabilitado: boolean): ApiBotao;
+	setWarning(): ApiBotao;
+	setTooltip(texto: string): ApiBotao;
+	onClick(fn: () => void | Promise<void>): ApiBotao;
+	buttonEl: ElementoFalso;
+};
+
+/** Item de configuração (`Setting`): nome, descrição e controles, registados para os testes. */
+export class Setting {
+	static readonly instancias: Setting[] = [];
+	readonly settingEl: ElementoFalso;
+	nome = "";
+	descricao = "";
+	cabecalho = false;
+	classe = "";
+	readonly controles: ControleSettingFalso[] = [];
+
+	constructor(pai: ElementoFalso) {
+		this.settingEl = pai.createDiv({ cls: "setting-item" });
+		Setting.instancias.push(this);
+	}
+
+	setName(nome: string): this {
+		this.nome = nome;
+		return this;
+	}
+
+	setDesc(descricao: string): this {
+		this.descricao = descricao;
+		return this;
+	}
+
+	setHeading(): this {
+		this.cabecalho = true;
+		return this;
+	}
+
+	setClass(classe: string): this {
+		this.classe = classe;
+		return this;
+	}
+
+	addDropdown(cb: (dropdown: ApiDropdown) => void): this {
+		const controle: ControleDropdownFalso = { tipo: "dropdown", opcoes: [], valor: "", selectEl: new ElementoFalso("select"), aoMudar: null };
+		const api: ApiDropdown = {
+			addOption: (valor, rotulo) => {
+				controle.opcoes.push({ valor, rotulo });
+				return api;
+			},
+			setValue: (valor) => {
+				controle.valor = valor;
+				return api;
+			},
+			onChange: (fn) => {
+				controle.aoMudar = fn;
+				return api;
+			},
+			selectEl: controle.selectEl,
+		};
+		cb(api);
+		this.controles.push(controle);
+		return this;
+	}
+
+	addText(cb: (texto: ApiTexto) => void): this {
+		const controle: ControleTextoFalso = { tipo: "texto", valor: "", placeholder: "", inputEl: new ElementoFalso("input"), aoMudar: null };
+		const api: ApiTexto = {
+			setPlaceholder: (texto) => {
+				controle.placeholder = texto;
+				return api;
+			},
+			setValue: (valor) => {
+				controle.valor = valor;
+				controle.inputEl.value = valor;
+				return api;
+			},
+			onChange: (fn) => {
+				controle.aoMudar = fn;
+				return api;
+			},
+			inputEl: controle.inputEl,
+		};
+		cb(api);
+		this.controles.push(controle);
+		return this;
+	}
+
+	addButton(cb: (botao: ApiBotao) => void): this {
+		const controle: ControleBotaoFalso = { tipo: "botao", texto: "", buttonEl: new ElementoFalso("button"), aoClicar: null, desabilitado: false };
+		const api: ApiBotao = {
+			setButtonText: (texto) => {
+				controle.texto = texto;
+				return api;
+			},
+			setDisabled: (desabilitado) => {
+				controle.desabilitado = desabilitado;
+				controle.buttonEl.disabled = desabilitado;
+				return api;
+			},
+			setWarning: () => api,
+			setTooltip: () => api,
+			onClick: (fn) => {
+				controle.aoClicar = fn;
+				return api;
+			},
+			buttonEl: controle.buttonEl,
+		};
+		cb(api);
+		this.controles.push(controle);
+		return this;
+	}
+}
+
+/** Aba de configurações (`PluginSettingTab`): só `containerEl` e o ciclo `display`/`hide`. */
+export class PluginSettingTab {
+	readonly containerEl = new ElementoFalso("div");
+	readonly app: unknown;
+	readonly plugin: unknown;
+
+	constructor(app: unknown, plugin: unknown) {
+		this.app = app;
+		this.plugin = plugin;
+	}
+
+	display(): void {
+		// implementado pelas subclasses
+	}
+
+	hide(): void {
+		// implementado pelas subclasses
+	}
+}
+
+type FuncaoDebounce = ((...args: never[]) => void) & { cancel(): void; run(): void };
+
+/**
+ * `debounce` do Obsidian (versão de teste): chamar a função não dispara nada; `run()`
+ * executa imediatamente e `cancel()` descarta. Determinístico para os testes.
+ */
+export function debounce<T extends (...args: never[]) => void>(fn: T, _ms?: number, _imediato?: boolean): T & { cancel(): void; run(): void } {
+	const f = (() => undefined) as unknown as FuncaoDebounce;
+	f.cancel = () => undefined;
+	f.run = () => {
+		void fn();
+	};
+	return f as unknown as T & { cancel(): void; run(): void };
+}
+
+/* --------------------------- Fala (speechSynthesis) ------------------------ */
+
+/** Enunciado de fala (`SpeechSynthesisUtterance`): texto + voz; `onend` dispara ao falar. */
+export class SpeechSynthesisUtteranceFalso {
+	text = "";
+	lang = "";
+	rate = 1;
+	pitch = 1;
+	volume = 1;
+	onend: (() => void) | null = null;
+	onerror: (() => void) | null = null;
+
+	constructor(texto = "") {
+		this.text = texto;
+	}
+}
+
+/** Síntese de fala (`window.speechSynthesis`): vozes controladas pelos testes. */
+export class SpeechSynthesisFalsa {
+	vozes: Array<{ name: string; lang: string }> = [{ name: "Voz de teste", lang: "pt-BR" }];
+	readonly falados: string[] = [];
+	falando = false;
+	cancelamentos = 0;
+
+	getVoices(): Array<{ name: string; lang: string }> {
+		return [...this.vozes];
+	}
+
+	speak(enunciado: SpeechSynthesisUtteranceFalso): void {
+		this.falados.push(enunciado.text);
+		this.falando = true;
+		enunciado.onend?.();
+		this.falando = false;
+	}
+
+	cancel(): void {
+		this.cancelamentos++;
+		this.falando = false;
+	}
+}
+
+/** Instala a fala falsa no global (`speechSynthesis` + `SpeechSynthesisUtterance`). Idempotente. */
+export function instalarFalaFalsa(): SpeechSynthesisFalsa {
+	const globais = globalThis as unknown as Record<string, unknown>;
+	const fala = new SpeechSynthesisFalsa();
+	globais.speechSynthesis = fala;
+	globais.SpeechSynthesisUtterance = SpeechSynthesisUtteranceFalso;
+	return fala;
 }

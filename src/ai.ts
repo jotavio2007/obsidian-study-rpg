@@ -89,10 +89,10 @@ export function parseRetryAfter(valor: string | null, agora: Date = new Date()):
 	return Math.max(0, (instante - agora.getTime()) / 1000);
 }
 
-class TimeoutIA extends Error {}
+export class TimeoutIA extends Error {}
 
 /** Timeout lógico via `Promise.race` (não interrompe o socket subjacente; apenas ignora o resultado tardio). */
-function comTimeout<T>(promessa: Promise<T>, ms: number): Promise<T> {
+export function comTimeout<T>(promessa: Promise<T>, ms: number): Promise<T> {
 	promessa.catch(() => undefined); // evita "unhandled rejection" se o timeout vencer a corrida
 	let temporizador: ReturnType<typeof setTimeout> | undefined;
 	const limite = new Promise<never>((_, rejeitar) => {
@@ -571,5 +571,6 @@ export class CascataIA {
 	}
 }
 
+/* ========================================================================== */
 export * from "./ai-kf-schemas";
 export * from "./ai-kumon-feynman";

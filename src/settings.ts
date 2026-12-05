@@ -38,6 +38,63 @@ export function campoTecnico(campo: HTMLInputElement | HTMLTextAreaElement): voi
 	campo.spellcheck = false;
 }
 
+/**
+ * Token do Termux (v1.3.0, Fase 2): 32 bytes aleatórios em hexadecimal (64 chars).
+ * Gerado com `crypto.getRandomValues`; NUNCA é persistido em `data.json` — vive só
+ * na memória da sessão (cliente do Orquestrador + aba de configurações).
+ */
+export function gerarTokenTermux(gerarBytes?: (n: number) => Uint8Array): string {
+	const bytes =
+		gerarBytes ??
+		((n: number): Uint8Array => {
+			const arr = new Uint8Array(n);
+			const cripto = (globalThis as unknown as { crypto?: { getRandomValues(arr: Uint8Array): Uint8Array } }).crypto;
+			if (cripto?.getRandomValues) return cripto.getRandomValues(arr);
+			for (let i = 0; i < n; i++) arr[i] = Math.floor(Math.random() * 256);
+			return arr;
+		});
+	return [...bytes(32)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Token do Termux válido: exatamente 64 caracteres hexadecimais. */
+export function validarTokenTermux(token: string): boolean {
+	return /^[0-9a-f]{64}$/.test(token);
+}
+
+/**
+ * Comando SEGURO para salvar o token no Termux (copiado pela aba de configurações).
+ * O token NÃO vai embutido no comando: o comando pede o token com `read -rs` (sem
+ * eco, sem entrar no histórico do shell). Depois: `umask 077`, grava em
+ * `~/.orquestrador_token.tmp`, `chmod 0600`, move para `~/.orquestrador_token`,
+ * `unset TOKEN` e valida que o arquivo ficou com permissão 0600.
+ *
+ * NOTA: `unset TOKEN` e o `trap` limpam a variável do shell, mas NÃO apagam o
+ * token da memória RAM do processo — não é apagamento criptográfico de RAM.
+ */
+export function comandoSalvarTokenTermux(): string {
+	return [
+		"stty -echo; trap 'stty echo' EXIT INT TERM; printf 'Token do Termux: '; read -rs TOKEN; echo; stty echo; trap - EXIT INT TERM",
+		"umask 077; printf '%s' \"$TOKEN\" > ~/.orquestrador_token.tmp && chmod 0600 ~/.orquestrador_token.tmp && mv ~/.orquestrador_token.tmp ~/.orquestrador_token",
+		"unset TOKEN",
+		"[ \"$(stat -c %a ~/.orquestrador_token 2>/dev/null)\" = \"600\" ] && echo 'Token salvo (0600).' || echo 'ERRO: permissão diferente de 0600'",
+	].join(" && ");
+}
+
+/** Copia texto para a área de transferência (quando disponível); senão, avisa para copiar manualmente. */
+async function copiarTexto(texto: string, avisoOk: string): Promise<void> {
+	const area = (globalThis as unknown as { navigator?: { clipboard?: { writeText(t: string): Promise<void> } } }).navigator?.clipboard;
+	try {
+		if (area) {
+			await area.writeText(texto);
+			new Notice(avisoOk);
+			return;
+		}
+	} catch {
+		// cai no aviso manual
+	}
+	new Notice("Não foi possível copiar automaticamente — copie o texto manualmente.");
+}
+
 function descricaoValidacao(provedor: ProvedorIA): string {
 	if (!provedor.validadoEm) return "Conexão ainda não testada.";
 	const data = new Date(provedor.validadoEm);
@@ -113,6 +170,7 @@ export class StudyRpgSettingTab extends PluginSettingTab {
 
 		this.secaoMotor(containerEl);
 		this.secaoConstancia(containerEl);
+		this.secaoOrquestrador(containerEl);
 		this.secaoProvedores(containerEl);
 		this.secaoRegras(containerEl);
 	}
@@ -142,6 +200,105 @@ export class StudyRpgSettingTab extends PluginSettingTab {
 					});
 				});
 			});
+	}
+
+	/* ------------------------------ Orquestrador ------------------------------ */
+
+	/** Orquestrador local (v1.3.0, Fase 2): modo, planner em nuvem, URL e token do Termux. */
+	private secaoOrquestrador(pai: HTMLElement): void {
+		new Setting(pai).setName("Orquestrador local (Termux)").setHeading();
+		const dados = this.ctx.engine.dados;
+
+		new Setting(pai)
+			.setName("Modo do Orquestrador")
+			.setDesc(
+				"Local: só o backend em 127.0.0.1:8000; se estiver fora, falha sem fallback para nuvem. " +
+					"Auto: usa o backend local e, só se ele estiver inacessível e a tarefa for pública, recorre aos provedores legados (máx. 2 chamadas / 30 s). " +
+					"Nuvem: permite o planner em nuvem para tarefas públicas.",
+			)
+			.addDropdown((dropdown) => {
+				dropdown.addOption("local", "Local");
+				dropdown.addOption("auto", "Auto");
+				dropdown.addOption("cloud", "Nuvem");
+				dropdown.setValue(dados.orquestrador.orchestratorMode);
+				dropdown.selectEl.addClass("srpg-select");
+				dropdown.onChange((valor) => {
+					this.mutar((d) => {
+						d.orquestrador.orchestratorMode = valor === "local" || valor === "cloud" ? valor : "auto";
+					});
+				});
+			});
+
+		new Setting(pai)
+			.setName("Planner em nuvem (enableCloudPlanner)")
+			.setDesc("Permite que o Orquestrador use o planner em nuvem para tarefas públicas. Tarefas privadas nunca usam nuvem, mesmo com esta opção ligada.")
+			.addDropdown((dropdown) => {
+				dropdown.addOption("sim", "Ativado");
+				dropdown.addOption("nao", "Desativado");
+				dropdown.setValue(dados.orquestrador.enableCloudPlanner ? "sim" : "nao");
+				dropdown.selectEl.addClass("srpg-select");
+				dropdown.onChange((valor) => {
+					this.mutar((d) => {
+						d.orquestrador.enableCloudPlanner = valor === "sim";
+					});
+				});
+			});
+
+		new Setting(pai)
+			.setName("URL do backend")
+			.setDesc("Endereço do Orquestrador no Termux (nesta versão, sempre 127.0.0.1:8000).")
+			.addText((texto) => {
+				texto.setPlaceholder("http://127.0.0.1:8000");
+				texto.setValue(dados.orquestrador.url);
+				texto.inputEl.addClass("srpg-input");
+				campoTecnico(texto.inputEl);
+				texto.onChange((valor) => {
+					this.mutar((d) => {
+						d.orquestrador.url = valor.trim() === "" ? "http://127.0.0.1:8000" : valor.trim();
+					});
+				});
+			});
+
+		// Token do Termux: só em memória nesta sessão; nunca vai para o data.json.
+		let tokenSessao: string | null = null;
+		const linhaToken = new Setting(pai)
+			.setName("Token do Termux")
+			.setDesc(
+				"Token de autenticação do backend (arquivo ~/.orquestrador_token, permissão 0600). " +
+					"Gere um token, copie o comando seguro, execute-o no Termux e cole o token quando ele pedir. " +
+					"O token vive só na memória desta sessão e nunca é salvo no data.json. " +
+					"Limpar a variável do shell não apaga o token da memória RAM — não é apagamento criptográfico.",
+			);
+		linhaToken.addButton((botao) => {
+			botao.setButtonText("Gerar novo token (sessão)");
+			botao.buttonEl.addClass("srpg-btn");
+			botao.buttonEl.addClass("srpg-btn--v13");
+			botao.onClick(() => {
+				tokenSessao = gerarTokenTermux();
+				this.ctx.definirTokenTermux?.(tokenSessao);
+				new Notice("Token do Termux gerado para esta sessão. Copie o comando seguro e execute-o no Termux.");
+			});
+		});
+		linhaToken.addButton((botao) => {
+			botao.setButtonText("Copiar token");
+			botao.buttonEl.addClass("srpg-btn");
+			botao.buttonEl.addClass("srpg-btn--v13");
+			botao.onClick(() => {
+				if (tokenSessao === null) {
+					new Notice("Gere um token primeiro.");
+					return;
+				}
+				void copiarTexto(tokenSessao, "Token copiado.");
+			});
+		});
+		linhaToken.addButton((botao) => {
+			botao.setButtonText("Copiar comando seguro (Termux)");
+			botao.buttonEl.addClass("srpg-btn");
+			botao.buttonEl.addClass("srpg-btn--v13");
+			botao.onClick(() => {
+				void copiarTexto(comandoSalvarTokenTermux(), "Comando seguro copiado. Execute-o no Termux e cole o token quando ele pedir.");
+			});
+		});
 	}
 
 	/* ------------------------------- Constância ----------------------------- */

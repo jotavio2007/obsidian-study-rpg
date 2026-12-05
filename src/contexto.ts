@@ -15,6 +15,8 @@ export interface ContextoUI {
 	/** Orquestrador durável do Tutor Kumon-Feynman (motor v2). */
 	readonly kf: ControladorKF;
 	readonly manifestId: string;
+	/** Define o token do Termux desta sessão (memória; v1.3.0, Fase 2). Opcional: telas sem Orquestrador não definem. */
+	definirTokenTermux?: (token: string | null) => void;
 	/** Abre as configurações do plugin (CTA "Configurar IA"). */
 	abrirConfiguracoes(): void;
 	/** Abre o modal "Cadastrar / Configurar Nota". */

@@ -12,7 +12,7 @@ const RAIZ = process.cwd();
 const ler = (caminho: string): string => readFileSync(join(RAIZ, caminho), "utf8");
 
 const ARQUIVOS_DE_TESTE = new Set(["test-helpers.ts", "test-helpers-kf.ts", "test-helpers-motor.ts", "test-helpers-motor-kf.ts", "test-obsidian.ts"]);
-const MODULOS_DE_UI = new Set(["modal.ts", "modal-kf.ts", "modal-kf-modulo.ts", "view.ts", "view-desafio.ts", "settings.ts", "contexto.ts"]);
+const MODULOS_DE_UI = new Set(["modal.ts", "modal-call.ts", "modal-kf.ts", "modal-kf-modulo.ts", "view.ts", "view-desafio.ts", "settings.ts", "contexto.ts"]);
 
 /** Código do plugin que vai para o bundle: `main.ts` + `src/*.ts` (exceto testes e helpers de teste). */
 function fontesDoPlugin(): Array<{ nome: string; texto: string }> {

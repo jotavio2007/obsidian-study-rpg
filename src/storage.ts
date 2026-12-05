@@ -4,7 +4,7 @@
  */
 
 import { parseDataCivil } from "./dates";
-import { resolverNivelPrivacidade } from "./contract-validator";
+import { resolverIsPrivate, resolverNivelPrivacidade, validarDocRevision } from "./contract-validator";
 import { missoesVazias } from "./math";
 import { limparTexto, nomeMateriaValido, normalizarCaminho, normalizarDificuldade } from "./notas";
 import { estruturasKumonFeynmanPadrao, sanitizarEstruturasKumonFeynman } from "./storage-kumon-feynman";
@@ -569,4 +569,240 @@ async function recuperarCorrompido(
 		backup: destino,
 		avisos: [motivo],
 	};
+}
+
+/* ========================================================================== */
+/* v1.3.0 — Fase 2: Sincronizador RAG (PROMPT v55, Seção 2)                    */
+/* ========================================================================== */
+
+/** Janela em que uma gravação de `srpg_id` feita pelo sincronizador é ignorada pelo observador de notas. */
+export const ESCRITA_PROPRIA_JANELA_MS = 10_000;
+
+/** Pasta de memória IA: notas aqui nunca entram no RAG nem disparam invalidação. */
+export const PASTA_MEMORIA_IA = "_Memoria_IA/";
+
+/** Nota Markdown elegível para o RAG: `.md`, fora de `_Memoria_IA/` e de `.obsidian/`. */
+export function ehNotaElegivelParaRag(caminho: string): boolean {
+	const c = normalizarCaminho(caminho);
+	if (!c.endsWith(".md")) return false;
+	if (c.startsWith(PASTA_MEMORIA_IA) || c.includes(`/${PASTA_MEMORIA_IA}`)) return false;
+	if (c.startsWith(".obsidian/") || c.includes("/.obsidian/")) return false;
+	return true;
+}
+
+export interface DepsSincronizadorRag {
+	storage: ArmazenamentoSerial;
+	/** Estado vivo do plugin (fonte de `syncRag`). */
+	lerEstado: () => DadosPlugin;
+	/** Persiste o estado vivo (ex.: `engine.persistir()`). */
+	persistir: () => Promise<void>;
+	gerarId: () => string;
+	agoraMs: () => number;
+	/** Dispara `POST /v1/rag/reindex` (`action: "invalidate"`) no backend. */
+	aoInvalidarReindex?: (docIds: string[]) => Promise<void>;
+}
+
+export type ResultadoNotaAlterada = "invalidado" | "sem-reindex" | "ignorado" | "ignorado-proprio";
+
+/**
+ * Sincronizador RAG (`src/storage.ts`, Fase 2): `srpg_id` via `frontmatterQueues`,
+ * reserva concorrente/crash-safe de `nextSyncRevision` serializada por mutex
+ * (`FilaSerial`) com guarda monotônica `max(persistido, carregado)`, persistida na
+ * mesma operação durável que enfileira a operação; `pendingDeletionDocIds`
+ * persistente; invalidação de reindexação ativa sem loop de autoinvalidação;
+ * manifesto paginado contíguo só para `isPrivate === false`.
+ *
+ * A validação de `docRevision` é a de `validarDocRevision` (contract-validator,
+ * Fase 0) — reutilizada, nunca duplicada com outra semântica.
+ */
+export class SincronizadorRag {
+	private readonly filaReserva = new FilaSerial();
+	private readonly escritasProprias = new Map<string, number>();
+
+	constructor(private readonly deps: DepsSincronizadorRag) {}
+
+	/**
+	 * Garante `srpg_id` na nota (cria um UUID quando ausente/inválido) via
+	 * `processFrontMatter` — serializado por caminho pelas `frontmatterQueues`.
+	 * A gravação é marcada como própria para o observador de notas ignorá-la.
+	 */
+	async garantirSrpgId(caminho: string): Promise<{ docId: string; criado: boolean }> {
+		const c = normalizarCaminho(caminho);
+		let docId = "";
+		let criado = false;
+		this.marcarEscritaPropria(c);
+		await this.deps.storage.processFrontMatter(c, (fm) => {
+			const atual = typeof fm["srpg_id"] === "string" ? (fm["srpg_id"] as string) : "";
+			if (atual !== "") {
+				docId = atual;
+				return;
+			}
+			docId = this.deps.gerarId();
+			fm["srpg_id"] = docId;
+			criado = true;
+		});
+		return { docId, criado };
+	}
+
+	/**
+	 * Enfileira uma operação RAG com reserva atômica de revisão: dentro do mutex,
+	 * lê o `nextSyncRevision` persistido em disco, aplica a guarda monotônica
+	 * `max(persistido, carregado)`, incrementa, muta o estado vivo e persiste na
+	 * mesma operação durável. Se a persistência falhar, a mutação é revertida
+	 * (retry seguro, sem duplicar a operação nem consumir a revisão).
+	 */
+	async enfileirar(op: {
+		docId: string;
+		op: "ingest" | "delete";
+		contentHash: string;
+		docRevision?: number;
+	}): Promise<EntradaFilaSyncRag> {
+		return this.filaReserva.executar(async () => {
+			const estado = this.deps.lerEstado();
+			const sync = estado.syncRag;
+			const persistido = await this.lerNextSyncRevisionPersistido();
+			const revisao = Math.max(sync.nextSyncRevision, persistido) + 1;
+			const docRevision = op.docRevision ?? revisao;
+			const ultimo = [...sync.fila].reverse().find((e) => e.docId === op.docId);
+			const validacao = validarDocRevision(docRevision, ultimo ? { latest_revision: ultimo.docRevision, deleted_revision: 0, is_deleted: false, is_private: false } : null);
+			if (!validacao.ok) throw new Error(`docRevision inválido para "${op.docId}": ${validacao.erro}`);
+			const entrada: EntradaFilaSyncRag = {
+				docId: op.docId,
+				docRevision,
+				operationSequence: revisao,
+				op: op.op,
+				contentHash: op.contentHash,
+				status: "pendente",
+				updatedAt: this.deps.agoraMs(),
+			};
+			const antes = JSON.parse(JSON.stringify(sync)) as SyncRagEstado;
+			sync.nextSyncRevision = revisao;
+			sync.fila.push(entrada);
+			if (op.op === "delete" && !sync.pendingDeletionDocIds.includes(op.docId)) {
+				sync.pendingDeletionDocIds.push(op.docId);
+			}
+			try {
+				await this.deps.persistir();
+			} catch (erro) {
+				Object.assign(sync, antes);
+				throw erro;
+			}
+			return entrada;
+		});
+	}
+
+	/** Marca operações como enviadas/confirmadas (muta + persiste, com rollback em falha). */
+	async marcarStatus(operationSequence: number, status: "enviado" | "confirmado"): Promise<void> {
+		await this.mutarEPersistir((sync) => {
+			const entrada = sync.fila.find((e) => e.operationSequence === operationSequence);
+			if (entrada) entrada.status = status;
+		});
+	}
+
+	/** Remove o docId de `pendingDeletionDocIds` após a confirmação remota da remoção. */
+	async confirmarRemocao(docId: string): Promise<void> {
+		await this.mutarEPersistir((sync) => {
+			sync.pendingDeletionDocIds = sync.pendingDeletionDocIds.filter((d) => d !== docId);
+		});
+	}
+
+	/** Inicia/encerra a sessão de reindexação ativa (persistido junto ao estado). */
+	async definirReindexSessionId(sessionId: string | null): Promise<void> {
+		await this.mutarEPersistir((sync) => {
+			sync.reindexSessionId = sessionId;
+		});
+	}
+
+	/**
+	 * Observador de notas (chamado pelo `vault.on("modify")` em `main.ts`): durante
+	 * uma reindexação ativa, dispara `POST /v1/rag/reindex` (`action: "invalidate"`)
+	 * quando uma nota Markdown elegível muda — ignorando `_Memoria_IA/`, `.obsidian/`,
+	 * binários e gravações de `srpg_id` feitas pelo próprio sincronizador.
+	 */
+	async notaAlterada(caminho: string): Promise<ResultadoNotaAlterada> {
+		const c = normalizarCaminho(caminho);
+		if (this.ehEscritaPropria(c)) return "ignorado-proprio";
+		if (!ehNotaElegivelParaRag(c)) return "ignorado";
+		const estado = this.deps.lerEstado();
+		if (estado.syncRag.reindexSessionId === null) return "sem-reindex";
+		if (!this.deps.aoInvalidarReindex) return "sem-reindex";
+		const fm = await this.deps.storage.readFrontMatter(c).catch(() => null);
+		const docId = typeof fm?.["srpg_id"] === "string" && fm["srpg_id"] !== "" ? (fm["srpg_id"] as string) : c;
+		await this.deps.aoInvalidarReindex([docId]);
+		return "invalidado";
+	}
+
+	/**
+	 * Manifesto paginado contíguo da reindexação — SÓ para `isPrivate === false`.
+	 * Páginas estáveis sobre a lista ordenada de notas; cada entrada traz o
+	 * `docId` (`srpg_id` ou o caminho) e a última `docRevision` conhecida.
+	 */
+	async manifestoPaginado(
+		pagina: number,
+		tamanhoPagina: number,
+		isPrivate: unknown,
+	): Promise<
+		| { ok: true; pagina: number; tamanhoPagina: number; total: number; totalPaginas: number; entradas: Array<{ docId: string; caminho: string; docRevision: number }> }
+		| { ok: false; motivo: "privacidade"; mensagem: string }
+	> {
+		if (resolverIsPrivate(isPrivate)) {
+			return { ok: false, motivo: "privacidade", mensagem: "Manifesto de reindexação só existe para documentos públicos (isPrivate === false)." };
+		}
+		const estado = this.deps.lerEstado();
+		const revisaoPorDoc = new Map<string, number>();
+		for (const entrada of estado.syncRag.fila) {
+			revisaoPorDoc.set(entrada.docId, Math.max(revisaoPorDoc.get(entrada.docId) ?? 0, entrada.docRevision));
+		}
+		const caminhos = (await this.deps.storage.listStudyNotes()).filter(ehNotaElegivelParaRag).sort();
+		const total = caminhos.length;
+		const totalPaginas = Math.max(1, Math.ceil(total / Math.max(1, tamanhoPagina)));
+		const paginaSegura = Math.min(Math.max(0, pagina), totalPaginas - 1);
+		const fatia = caminhos.slice(paginaSegura * tamanhoPagina, (paginaSegura + 1) * tamanhoPagina);
+		const entradas: Array<{ docId: string; caminho: string; docRevision: number }> = [];
+		for (const caminho of fatia) {
+			const fm = await this.deps.storage.readFrontMatter(caminho).catch(() => null);
+			const docId = typeof fm?.["srpg_id"] === "string" && fm["srpg_id"] !== "" ? (fm["srpg_id"] as string) : caminho;
+			entradas.push({ docId, caminho, docRevision: revisaoPorDoc.get(docId) ?? revisaoPorDoc.get(caminho) ?? 0 });
+		}
+		return { ok: true, pagina: paginaSegura, tamanhoPagina, total, totalPaginas, entradas };
+	}
+
+	/** `nextSyncRevision` persistido em disco (0 quando o `data.json` não existe). */
+	private async lerNextSyncRevisionPersistido(): Promise<number> {
+		try {
+			const bruto = await this.deps.storage.loadData();
+			if (!ehObjeto(bruto)) return 0;
+			const { dados } = sanitizarDados(bruto as Record<string, unknown>);
+			return dados.syncRag.nextSyncRevision;
+		} catch {
+			return 0;
+		}
+	}
+
+	/** Aplica uma mutação no `syncRag` vivo e persiste; em falha, reverte a mutação. */
+	private async mutarEPersistir(mutacao: (sync: SyncRagEstado) => void): Promise<void> {
+		const sync = this.deps.lerEstado().syncRag;
+		const antes = JSON.parse(JSON.stringify(sync)) as SyncRagEstado;
+		mutacao(sync);
+		try {
+			await this.deps.persistir();
+		} catch (erro) {
+			Object.assign(sync, antes);
+			throw erro;
+		}
+	}
+
+	private marcarEscritaPropria(caminho: string): void {
+		this.escritasProprias.set(normalizarCaminho(caminho), this.deps.agoraMs());
+	}
+
+	private ehEscritaPropria(caminho: string): boolean {
+		const marcadoEm = this.escritasProprias.get(normalizarCaminho(caminho));
+		if (marcadoEm === undefined) return false;
+		if (this.deps.agoraMs() - marcadoEm > ESCRITA_PROPRIA_JANELA_MS) {
+			this.escritasProprias.delete(normalizarCaminho(caminho));
+			return false;
+		}
+		return true;
+	}
 }

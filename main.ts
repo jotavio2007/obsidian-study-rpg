@@ -1,8 +1,12 @@
 import { Notice, Platform, Plugin, TFile, normalizePath, parseYaml, requestUrl, type Modal } from "obsidian";
 import { CascataIA } from "./src/ai";
+import { ClienteOrquestrador, gerarUuidV4, montarCabecalhosOrquestrador } from "./src/orquestrador";
+import { conteudoDaNotaParaTutor } from "./src/ai-kumon-feynman";
 import type { ContextoUI } from "./src/contexto";
 import { ControladorKF, MENSAGEM_MOTOR_V1 } from "./src/controller";
 import { diaCivilHoje } from "./src/dates";
+import { MemoriaIA, compactacaoExtrativa } from "./src/memoria-ia";
+import { ModalCall } from "./src/modal-call";
 import { MotorEstudo } from "./src/motor";
 import { separarFrontMatter } from "./src/frontmatter";
 import { CadastroNotaModal, TrilhaModal } from "./src/modal";
@@ -10,7 +14,10 @@ import { TutorKFModal } from "./src/modal-kf";
 import { GateModuloModal, ProficienciaKFModal } from "./src/modal-kf-modulo";
 import { pastaDe } from "./src/notas";
 import { StudyRpgSettingTab } from "./src/settings";
-import type { FrontMatter, HttpClient, HttpRequest, HttpResponse, StorageAdapter } from "./src/types";
+import { SincronizadorRag } from "./src/storage";
+import type { ConteudoMultimodal, FrontMatter, HttpClient, HttpRequest, HttpResponse, MimeImagem, StorageAdapter } from "./src/types";
+import { LIMITE_DIMENSAO_IMAGEM_PX, QUALIDADE_JPEG_TUTOR, TETO_TOKENS_MEMORIA_ARQUIVO } from "./src/types";
+import { esperar } from "./src/util";
 import { CockpitView, VIEW_TYPE_COCKPIT } from "./src/view";
 
 /** Chaves de frontmatter que indicam que uma nota pode ter metadados do plugin. */
@@ -69,6 +76,17 @@ export function criarStorageAdapter(plugin: Plugin): StorageAdapter {
 			const p = normalizePath(caminho);
 			if (ehConfiguracao(p)) {
 				await app.vault.adapter.write(p, conteudo); // backup do data.json (fora do índice do vault)
+				return;
+			}
+			// Memória IA (`_Memoria_IA/`): o único caminho de escrita com sobrescrita — a memória é
+			// acrescentada/compactada pelo plugin e nunca é conteúdo do usuário (Fase 2).
+			if (p.startsWith("_Memoria_IA/")) {
+				const existente = arquivo(p);
+				if (existente) {
+					await app.vault.modify(existente, conteudo);
+					return;
+				}
+				await app.vault.create(p, conteudo);
 				return;
 			}
 			// Notas só são CRIADAS por aqui (trilha). Se a nota surgiu entre a checagem e a escrita (ex.: sync),
@@ -170,6 +188,14 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 	engine!: MotorEstudo;
 	ia!: CascataIA;
 	kf!: ControladorKF;
+	/** Cliente do Orquestrador Termux (v1.3.0, Fase 2). */
+	clienteOrquestrador!: ClienteOrquestrador;
+	/** Sincronizador RAG (v1.3.0, Fase 2). */
+	syncRag!: SincronizadorRag;
+	/** Memória IA em `_Memoria_IA/` (v1.3.0, Fase 2). */
+	memoriaIA!: MemoriaIA;
+	private storageAdapter!: StorageAdapter;
+	private httpClient!: HttpClient;
 	private abaConfiguracoes: StudyRpgSettingTab | null = null;
 	/** Modais abertos pelo plugin: o Obsidian não os fecha sozinho quando o plugin é desativado/atualizado. */
 	private readonly modaisAbertos = new Set<Modal>();
@@ -179,18 +205,69 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 	}
 
 	override async onload(): Promise<void> {
+		this.storageAdapter = criarStorageAdapter(this);
+		this.httpClient = criarHttpClient();
 		this.engine = new MotorEstudo({
-			storage: criarStorageAdapter(this),
+			storage: this.storageAdapter,
 			notify: (mensagem) => void new Notice(mensagem, 8000),
 		});
 		await this.engine.carregar();
 
 		this.ia = new CascataIA({
-			http: criarHttpClient(),
+			http: this.httpClient,
 			estado: () => this.engine.dados,
 			persistir: () => this.engine.persistir(),
 			hoje: () => diaCivilHoje(),
 			notify: (mensagem) => void new Notice(mensagem, 8000),
+		});
+
+		// Cliente do Orquestrador (Fase 2): polling paralelo via `registerInterval`
+		// (o intervalo é cancelado pelo Obsidian no unload; o cancelador devolvido
+		// limpa o `setInterval` quando o turno termina antes).
+		this.clienteOrquestrador = new ClienteOrquestrador({
+			estado: () => this.engine.dados,
+			http: this.httpClient,
+			agendarIntervalo: (fn, ms) => {
+				const id = this.registerInterval(window.setInterval(() => void fn(), ms));
+				return () => window.clearInterval(id);
+			},
+			gerarId: () => gerarUuidV4(),
+			agoraMs: () => Date.now(),
+			dormir: (ms) => esperar(ms),
+		});
+
+		this.syncRag = new SincronizadorRag({
+			storage: this.engine.storage,
+			lerEstado: () => this.engine.dados,
+			persistir: () => this.engine.persistir(),
+			gerarId: () => gerarUuidV4(),
+			agoraMs: () => Date.now(),
+			aoInvalidarReindex: async (docIds) => {
+				const config = this.engine.dados.orquestrador;
+				const sessionId = this.engine.dados.syncRag.reindexSessionId;
+				if (sessionId === null) return;
+				await this.httpClient.requestUrl({
+					url: `${config.url.replace(/\/$/, "")}/v1/rag/reindex`,
+					method: "POST",
+					headers: this.clienteOrquestrador.cabecalhosPara(gerarUuidV4(), false),
+					body: JSON.stringify({ action: "invalidate", reindexSessionId: sessionId, docIds }),
+					contentType: "application/json",
+					throw: false,
+				});
+			},
+		});
+
+		this.memoriaIA = new MemoriaIA({
+			storage: this.storageAdapter,
+			agoraMs: () => Date.now(),
+			compactar: async (_arquivo, texto) => {
+				const resultado = await this.clienteOrquestrador.executarTurno({
+					rota: "chat",
+					conteudo: `Resuma a memória abaixo em no máximo ${TETO_TOKENS_MEMORIA_ARQUIVO} tokens, preservando fatos, preferências e rotina; não invente nada; responda só com o resumo:\n\n${texto.slice(0, 8000)}`,
+					isPrivate: true,
+				});
+				return resultado.ok ? resultado.texto : compactacaoExtrativa(texto, TETO_TOKENS_MEMORIA_ARQUIVO);
+			},
 		});
 
 		this.kf = new ControladorKF({
@@ -248,6 +325,18 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 		});
 
 		this.addCommand({
+			id: "iniciar-chamada-tutor",
+			name: "Iniciar chamada com o Tutor",
+			callback: () => this.abrirChamada(false),
+		});
+
+		this.addCommand({
+			id: "iniciar-chamada-tutor-offline",
+			name: "Iniciar chamada com o Tutor (offline)",
+			callback: () => this.abrirChamada(true),
+		});
+
+		this.addCommand({
 			id: "reconciliar-sessoes",
 			name: "Reconciliar sessões pendentes",
 			callback: () => {
@@ -278,6 +367,14 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 			}),
 		);
 
+		// Sincronização RAG (Fase 2): durante uma reindexação ativa, notas Markdown
+		// elegíveis que mudam disparam `POST /v1/rag/reindex` (action: "invalidate").
+		this.registerEvent(
+			this.app.vault.on("modify", (arquivo) => {
+				if (arquivo instanceof TFile && arquivo.extension === "md") void this.syncRag.notaAlterada(arquivo.path);
+			}),
+		);
+
 		// Reconciliação e decaimento precisam do índice do vault completo: rodam com o layout pronto,
 		// ambos dentro da transactionQueue (reconciliação primeiro).
 		this.app.workspace.onLayoutReady(() => {
@@ -288,6 +385,8 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 	override onunload(): void {
 		this.kf?.encerrar(); // nenhum resultado tardio do Tutor é confirmado depois disto (o efeito segue PENDENTE)
 		this.ia?.cancelar(); // descarta respostas tardias de IA (nenhuma muta estado depois disto)
+		this.clienteOrquestrador?.cancelarTurnoCorrente(); // descarta respostas tardias do Orquestrador
+		this.clienteOrquestrador?.definirOfflineForcado(false);
 		// Grava JÁ uma edição de configuração ainda no debounce: se ela disparasse depois, uma instância nova do
 		// plugin (atualização pelo BRAT) teria seu data.json sobrescrito por este estado antigo.
 		this.abaConfiguracoes?.descarregar();
@@ -359,5 +458,72 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 		// Pasta sugerida: a da nota ativa (ou a raiz do vault).
 		const arquivo = this.app.workspace.getActiveFile();
 		this.abrirModal(new TrilhaModal(this, arquivo ? pastaDe(arquivo.path) : ""));
+	}
+
+	/** Token do Termux desta sessão (memória; chamado pela aba de configurações). */
+	definirTokenTermux(token: string | null): void {
+		this.clienteOrquestrador?.definirTokenTermux(token);
+	}
+
+	/** Abre a chamada de voz/vídeo com o Tutor (`offline` força privado + modo local). */
+	abrirChamada(offline: boolean): void {
+		this.clienteOrquestrador.definirOfflineForcado(offline);
+		const modal = new ModalCall({
+			app: this.app,
+			cliente: this.clienteOrquestrador,
+			isPrivate: this.engine.dados.privacidadePadrao !== "publico",
+			offline,
+			taskIdAtual: () => this.clienteOrquestrador.taskIdCorrente,
+			aoReceberResposta: (texto) => {
+				void this.memoriaIA.registrar("memoria_tutor.md", `Tutor (chamada): ${texto.slice(0, 500)}`);
+			},
+		});
+		this.abrirModal(modal);
+	}
+
+	/** Conteúdo multimodal da nota para o Tutor (texto + imagens ≤1280px, JPEG 0.82). */
+	async conteudoDaNotaParaTutor(caminho: string): Promise<ConteudoMultimodal> {
+		const arquivo = this.app.vault.getAbstractFileByPath(normalizePath(caminho));
+		if (!(arquivo instanceof TFile)) return [{ tipo: "texto", texto: "" }];
+		const texto = await this.app.vault.read(arquivo);
+		return conteudoDaNotaParaTutor(caminho, texto, {
+			resolver: (link, origem) => this.storageAdapter.resolverEmbed?.(link, origem) ?? null,
+			lerBinario: async (p) => {
+				const f = this.app.vault.getAbstractFileByPath(normalizePath(p));
+				if (!(f instanceof TFile)) return null;
+				return new Uint8Array(await this.app.vault.readBinary(f));
+			},
+			redimensionar: (bytes, mime) => this.redimensionarImagem(bytes, mime),
+		});
+	}
+
+	/**
+	 * Redimensiona uma imagem para o Tutor (≤1280px, JPEG 0.82) via canvas.
+	 * Sem `createImageBitmap`/canvas, devolve `null` e a imagem segue no tamanho original (≤2 MiB).
+	 */
+	private async redimensionarImagem(
+		bytes: Uint8Array,
+		mime: MimeImagem,
+	): Promise<{ bytes: Uint8Array; mime: MimeImagem; larguraPx: number; alturaPx: number } | null> {
+		const criarBitmap = (globalThis as unknown as { createImageBitmap?: (b: Blob) => Promise<ImageBitmap> }).createImageBitmap;
+		if (!criarBitmap || typeof document === "undefined") return null;
+		try {
+			const bitmap = await criarBitmap(new Blob([bytes as unknown as BlobPart], { type: mime }));
+			const escala = Math.min(1, LIMITE_DIMENSAO_IMAGEM_PX / Math.max(bitmap.width, bitmap.height));
+			const largura = Math.max(1, Math.round(bitmap.width * escala));
+			const altura = Math.max(1, Math.round(bitmap.height * escala));
+			const canvas = document.createElement("canvas");
+			canvas.width = largura;
+			canvas.height = altura;
+			const ctx = canvas.getContext("2d");
+			if (!ctx) return null;
+			ctx.drawImage(bitmap, 0, 0, largura, altura);
+			bitmap.close();
+			const saida: Blob | null = await new Promise((resolver) => canvas.toBlob(resolver, "image/jpeg", QUALIDADE_JPEG_TUTOR));
+			if (!saida) return null;
+			return { bytes: new Uint8Array(await saida.arrayBuffer()), mime: "image/jpeg", larguraPx: largura, alturaPx: altura };
+		} catch {
+			return null;
+		}
 	}
 }
