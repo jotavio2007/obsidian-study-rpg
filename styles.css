@@ -1096,3 +1096,46 @@
 	flex-wrap: wrap;
 	gap: 8px;
 }
+
+/* v1.3.0 — Fase 3: blocos 3D (mol3d/sim3d). */
+.srpg-visual-3d {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.srpg-visual-3d__cabecalho {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.srpg-visual-3d__canvas {
+	touch-action: none;
+	width: 100%;
+	max-width: 640px;
+	aspect-ratio: 4 / 3;
+	border-radius: 8px;
+	background: #fff;
+}
+
+.srpg-visual-3d__snapshot {
+	width: 100%;
+	max-width: 640px;
+	aspect-ratio: 4 / 3;
+	border-radius: 8px;
+}
+
+.srpg-visual-3d__estado {
+	font-size: 0.9em;
+	opacity: 0.85;
+}
+
+.srpg-visual-3d__erro {
+	border: 1px solid var(--text-faint, #999);
+	border-radius: 8px;
+	padding: 12px;
+	white-space: pre-wrap;
+}

@@ -1,10 +1,11 @@
-import { Notice, Platform, Plugin, TFile, normalizePath, parseYaml, requestUrl, type Modal } from "obsidian";
+import { MarkdownRenderChild, Notice, Platform, Plugin, TFile, normalizePath, parseYaml, requestUrl, setIcon, type IconName, type MarkdownPostProcessorContext, type Modal } from "obsidian";
 import { CascataIA } from "./src/ai";
 import { ClienteOrquestrador, gerarUuidV4, montarCabecalhosOrquestrador } from "./src/orquestrador";
 import { conteudoDaNotaParaTutor } from "./src/ai-kumon-feynman";
 import type { ContextoUI } from "./src/contexto";
 import { ControladorKF, MENSAGEM_MOTOR_V1 } from "./src/controller";
 import { diaCivilHoje } from "./src/dates";
+import { fnv1a32 } from "./src/engine-util";
 import { MemoriaIA, compactacaoExtrativa } from "./src/memoria-ia";
 import { ModalCall } from "./src/modal-call";
 import { MotorEstudo } from "./src/motor";
@@ -19,6 +20,21 @@ import type { ConteudoMultimodal, FrontMatter, HttpClient, HttpRequest, HttpResp
 import { LIMITE_DIMENSAO_IMAGEM_PX, QUALIDADE_JPEG_TUTOR, TETO_TOKENS_MEMORIA_ARQUIVO } from "./src/types";
 import { esperar } from "./src/util";
 import { CockpitView, VIEW_TYPE_COCKPIT } from "./src/view";
+import {
+	DIR_LIBS_3D,
+	GerenciadorBundles3D,
+	RegistroBlocosDocumento,
+	criarProcessadorBloco3D,
+	extrairBlocos3dDoTexto,
+	extrairSdf3d,
+	obterPoolWebGLGlobal,
+	type AdaptadorBinario3D,
+	type ContextoBlocoMarkdown,
+	type DepsMontagem3d,
+	type DepsProcessador3d,
+	type ResultadoSmiles3d,
+	type WebGLContextPool,
+} from "./src/visual-3d";
 
 /** Chaves de frontmatter que indicam que uma nota pode ter metadados do plugin. */
 const CHAVES_DO_PLUGIN = [
@@ -194,6 +210,12 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 	syncRag!: SincronizadorRag;
 	/** Memória IA em `_Memoria_IA/` (v1.3.0, Fase 2). */
 	memoriaIA!: MemoriaIA;
+	/** Download verificado das bibliotecas 3D (v1.3.0, Fase 3). */
+	private gerenciadorBundles3d!: GerenciadorBundles3D;
+	/** Pool global de contextos WebGL (v1.3.0, Fase 3). */
+	private poolWebGL!: WebGLContextPool;
+	/** Registro de blocos 3D por documento (IDs derivados + unicidade de explícitos). */
+	private readonly registroBlocos3d = new Map<string, { hashTexto: number; registro: RegistroBlocosDocumento }>();
 	private storageAdapter!: StorageAdapter;
 	private httpClient!: HttpClient;
 	private abaConfiguracoes: StudyRpgSettingTab | null = null;
@@ -275,6 +297,50 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 			ia: this.ia,
 			notify: (mensagem) => void new Notice(mensagem, 8000),
 		});
+
+		// Blocos 3D (Fase 3): pool global de contextos WebGL + download
+		// verificado das bibliotecas (3Dmol.js v2.4.2 / Three.js r170) sob
+		// demanda em `<plugin>/libs/`. Os `.tmp` órfãos são recuperados aqui.
+		this.poolWebGL = obterPoolWebGLGlobal({
+			agoraMs: () => Date.now(),
+			criarContexto: (canvas, tipo) => {
+				try {
+					return (canvas as HTMLCanvasElement).getContext(tipo, { preserveDrawingBuffer: false, antialias: true }) as unknown;
+				} catch {
+					return null;
+				}
+			},
+			perderContexto: (contexto) => {
+				const gl = contexto as WebGLRenderingContext;
+				const ext = gl.getExtension("WEBGL_lose_context") as { loseContext(): void } | null;
+				ext?.loseContext();
+			},
+			gerarSnapshotPng: (canvas) => {
+				try {
+					return (canvas as HTMLCanvasElement).toDataURL("image/png");
+				} catch {
+					return null;
+				}
+			},
+			observarVisibilidade: (canvas, aoMudar) => {
+				if (typeof IntersectionObserver === "undefined") return null;
+				const observador = new IntersectionObserver(
+					(entradas) => {
+						for (const entrada of entradas) aoMudar(entrada.isIntersecting);
+					},
+					{ threshold: 0.1 },
+				);
+				observador.observe(canvas as Element);
+				return () => observador.disconnect();
+			},
+		});
+		this.gerenciadorBundles3d = new GerenciadorBundles3D({
+			diretorioLibs: `${this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`}/${DIR_LIBS_3D}`,
+			adapter: this.criarAdaptadorBinarioLibs(),
+			baixar: (url) => this.baixarBytesBiblioteca(url),
+		});
+		void this.gerenciadorBundles3d.recuperarOrfaos();
+		this.registrarBlocos3d();
 
 		this.registerView(VIEW_TYPE_COCKPIT, (folha) => new CockpitView(folha, this));
 		this.abaConfiguracoes = new StudyRpgSettingTab(this.app, this, this);
@@ -387,6 +453,9 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 		this.ia?.cancelar(); // descarta respostas tardias de IA (nenhuma muta estado depois disto)
 		this.clienteOrquestrador?.cancelarTurnoCorrente(); // descarta respostas tardias do Orquestrador
 		this.clienteOrquestrador?.definirOfflineForcado(false);
+		// Blocos 3D (Fase 3): descarte definitivo de todos os contextos WebGL
+		// (disposeScene + loseContext) e das cenas ainda montadas.
+		this.poolWebGL?.liberarTodos();
 		// Grava JÁ uma edição de configuração ainda no debounce: se ela disparasse depois, uma instância nova do
 		// plugin (atualização pelo BRAT) teria seu data.json sobrescrito por este estado antigo.
 		this.abaConfiguracoes?.descarregar();
@@ -463,6 +532,114 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 	/** Token do Termux desta sessão (memória; chamado pela aba de configurações). */
 	definirTokenTermux(token: string | null): void {
 		this.clienteOrquestrador?.definirTokenTermux(token);
+	}
+
+	/* ------------------------- Blocos 3D (Fase 3) -------------------------- */
+
+	/** `AdaptadorBinario3D` sobre o `Vault.adapter` (arquivos em `.obsidian/`). */
+	private criarAdaptadorBinarioLibs(): AdaptadorBinario3D {
+		const adapter = this.app.vault.adapter;
+		return {
+			exists: (caminho) => adapter.exists(caminho),
+			readBinary: async (caminho) => new Uint8Array(await adapter.readBinary(caminho)),
+			writeBinary: (caminho, dados) => adapter.writeBinary(caminho, dados.slice().buffer as ArrayBuffer),
+			remove: (caminho) => adapter.remove(caminho),
+			rename: (de, para) => adapter.rename(de, para),
+		};
+	}
+
+	/** Download de bytes via `requestUrl` (sempre `throw: false`). */
+	private async baixarBytesBiblioteca(url: string): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; erro: string }> {
+		try {
+			const resposta = await requestUrl({ url, method: "GET", throw: false });
+			if (resposta.status !== 200) return { ok: false, erro: `HTTP ${resposta.status}` };
+			return { ok: true, bytes: new Uint8Array(resposta.arrayBuffer) };
+		} catch (erro) {
+			return { ok: false, erro: erro instanceof Error ? erro.message : String(erro) };
+		}
+	}
+
+	/**
+	 * Resolve um SMILES no backend local (`POST /v1/chem/3d` — a rota REAL;
+	 * não existe `/v1/chem/3d/cache` no backend). O SMILES só viaja para
+	 * `127.0.0.1:8000` com `isPrivate` explícito; o backend bloqueia a consulta
+	 * externa ao PubChem quando privado ou modo `local`, e as chaves de
+	 * provedor nunca acompanham a chamada.
+	 */
+	private async resolverSmiles3d(smiles: string, isPrivate: boolean): Promise<ResultadoSmiles3d> {
+		const config = this.engine.dados.orquestrador;
+		const taskId = gerarUuidV4();
+		const res = await this.httpClient.requestUrl({
+			url: `${config.url.replace(/\/$/, "")}/v1/chem/3d`,
+			method: "POST",
+			headers: { ...this.clienteOrquestrador.cabecalhosPara(taskId, isPrivate), "Content-Type": "application/json" },
+			body: JSON.stringify({ nome: smiles, isPrivate, orchestratorMode: config.orchestratorMode }),
+			contentType: "application/json",
+			throw: false,
+		});
+		if (res.status === 0) return { ok: false, erro: "Orquestrador inacessível (sem conexão com 127.0.0.1:8000)." };
+		return extrairSdf3d(res.json);
+	}
+
+	/** Registro de blocos 3D de um documento (cache pelo hash do texto da nota). */
+	private async obterRegistroBlocos3d(docId: string): Promise<RegistroBlocosDocumento | null> {
+		let texto: string;
+		try {
+			const arquivo = this.app.vault.getAbstractFileByPath(normalizePath(docId));
+			if (!(arquivo instanceof TFile)) return null;
+			texto = await this.app.vault.read(arquivo);
+		} catch {
+			return null;
+		}
+		const hashTexto = fnv1a32(texto);
+		const emCache = this.registroBlocos3d.get(docId);
+		if (emCache && emCache.hashTexto === hashTexto) return emCache.registro;
+		const registro = await RegistroBlocosDocumento.construir(docId, extrairBlocos3dDoTexto(texto));
+		if (!registro) return null;
+		this.registroBlocos3d.set(docId, { hashTexto, registro });
+		return registro;
+	}
+
+	/** Registra os processadores `mol3d`/`sim3d` com `MarkdownRenderChild` + `ctx.addChild()`. */
+	private registrarBlocos3d(): void {
+		const montagem: DepsMontagem3d = {
+			gerenciador: this.gerenciadorBundles3d,
+			pool: this.poolWebGL,
+			isPrivate: () => this.engine.dados.privacidadePadrao !== "publico",
+			resolverSmiles: (smiles, isPrivate) => this.resolverSmiles3d(smiles, isPrivate),
+			obterRegistro: (docId) => this.obterRegistroBlocos3d(docId),
+			aplicarIcone: (el, nome) => setIcon(el, nome as IconName),
+			aoRenderizar: (docId, blocoId) => {
+				if (this.kf.ativo) void this.kf.registrarVisualizacao3d(docId, blocoId, diaCivilHoje());
+			},
+		};
+		const fabricaFilho: DepsProcessador3d["fabricaFilho"] = (container, ciclo) => {
+			const filho = new (class extends MarkdownRenderChild {
+				constructor() {
+					super(container);
+				}
+				override async onload(): Promise<void> {
+					await ciclo.aoCarregar();
+				}
+				override onunload(): void {
+					ciclo.aoDescarregar();
+				}
+			})();
+			return filho;
+		};
+		// Adapta o contexto real do Obsidian para o contexto mínimo do
+		// processador (o filho criado pela fábrica É um `MarkdownRenderChild`).
+		const adaptarCtx = (ctx: MarkdownPostProcessorContext): ContextoBlocoMarkdown => ({
+			sourcePath: ctx.sourcePath,
+			getSectionInfo: (el) => ctx.getSectionInfo(el),
+			addChild: (filho) => ctx.addChild(filho as unknown as MarkdownRenderChild),
+		});
+		this.registerMarkdownCodeBlockProcessor("mol3d", (fonte, el, ctx) =>
+			criarProcessadorBloco3D({ linguagem: "mol3d", montagem, fabricaFilho })(fonte, el, adaptarCtx(ctx)),
+		);
+		this.registerMarkdownCodeBlockProcessor("sim3d", (fonte, el, ctx) =>
+			criarProcessadorBloco3D({ linguagem: "sim3d", montagem, fabricaFilho })(fonte, el, adaptarCtx(ctx)),
+		);
 	}
 
 	/** Abre a chamada de voz/vídeo com o Tutor (`offline` força privado + modo local). */

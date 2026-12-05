@@ -350,7 +350,11 @@ export class MarkdownRenderChild {
 	}
 }
 
-export type ProcessadorBlocoMarkdown = (fonte: string, el: ElementoFalso, ctx: { sourcePath: string }) => void | Promise<void>;
+export type ProcessadorBlocoMarkdown = (
+	fonte: string,
+	el: ElementoFalso,
+	ctx: { sourcePath: string; addChild?: (filho: { unload(): void }) => void; getSectionInfo?: (el: ElementoFalso) => { lineStart: number; lineEnd: number } | null },
+) => void | Promise<void>;
 
 /** Registro de processadores de bloco Markdown (`registerMarkdownCodeBlockProcessor`). */
 export const processadoresBlocoMarkdown = new Map<string, ProcessadorBlocoMarkdown>();
@@ -612,6 +616,17 @@ export function debounce<T extends (...args: never[]) => void>(fn: T, _ms?: numb
 		void fn();
 	};
 	return f as unknown as T & { cancel(): void; run(): void };
+}
+
+/* --------------------------- Ícones Lucide (Fase 3) ------------------------ */
+
+/**
+ * `setIcon` do Obsidian (dublê): registra o nome do ícone Lucide como
+ * atributo (`data-icone`) em vez de injetar o SVG. O fallback de texto do
+ * botão permanece sempre visível.
+ */
+export function setIcon(el: ElementoFalso, nome: string): void {
+	el.setAttr("data-icone", nome);
 }
 
 /* --------------------------- Fala (speechSynthesis) ------------------------ */

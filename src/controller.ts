@@ -36,7 +36,9 @@ import type {
 	Notificar,
 	PendingEffect,
 } from "./types";
+import { MAX_BONUS_VISUAL_POR_DIA } from "./types";
 import { descreverErro } from "./util";
+import { contarXpVisualNoDia, extrairDiaChaveXpVisual } from "./visual-3d";
 
 export { descreverEfeito, materiaDoModulo, materiaModuloDe, rotuloModulo } from "./controller-contexto";
 export type { PreparoProva, ProvaProficienciaKF, ResultadoProva } from "./controller-proficiencia";
@@ -290,6 +292,19 @@ export class ControladorKF {
 	/** Ações do Gate do módulo (caça-erro e simulado). */
 	despacharModulo(materiaModulo: string, acao: AcaoModuloUsuario): Promise<ResultadoComando> {
 		return this.despacharDoEstudante({ materiaModulo }, acao);
+	}
+
+	/**
+	 * XP visual 3D (v1.3.0, Fase 3): despacha `REGISTRAR_VISUALIZACAO_3D` no
+	 * escopo GLOBAL — o motor só enfileira `APLICAR_RECOMPENSA` na outbox
+	 * (1/bloco/dia, teto 5/dia); a aplicação do XP acontece na drenagem, no
+	 * MESMO commit que registra a chave (idempotente). Com o motor v1
+	 * (`srpg_motor: "v1"`), o bloco renderiza mas não ganha XP.
+	 */
+	registrarVisualizacao3d(docId: string, blocoId: string, diaCivil: string): Promise<ResultadoComando> {
+		const recusa = this.recusaMotorV1();
+		if (recusa) return Promise.resolve(recusa);
+		return this.despachar({ global: true }, { tipo: "REGISTRAR_VISUALIZACAO_3D", docId, blocoId, diaCivil });
 	}
 
 	/** Fecha a Ponte Intuitiva (candidatas de intercalação coletadas agora). */
@@ -689,10 +704,19 @@ export class ControladorKF {
 				const vivo = this.motor.dados.outbox.find((e) => e.effectId === efeito.effectId);
 				if (!vivo || vivo.status !== "PENDENTE") return;
 				const jaAplicada = this.motor.dados.recompensasAplicadasIds.includes(efeito.recompensaChave);
+				// Teto idempotente de XP visual no DESTINO (v1.3.0, Fase 3): quando
+				// 5 XP visuais distintos já foram aplicados neste dia, o efeito é
+				// podado SEM aplicar (mesma semântica de "chave já aplicada") — a
+				// guarda do motor ao enfileirar não basta para efeitos que já
+				// estavam na outbox. A contagem usa só chaves APLICADAS: a
+				// drenagem é serial, então cada commit vê o total atualizado.
+				const diaVisual = extrairDiaChaveXpVisual(efeito.recompensaChave);
+				const tetoVisual =
+					diaVisual !== null && contarXpVisualNoDia(this.motor.dados.recompensasAplicadasIds, diaVisual) >= MAX_BONUS_VISUAL_POR_DIA;
 				await this.commitar(
 					{ tipo: "EFEITO_CONCLUIDO", effectId: efeito.effectId },
 					this.alvoDoEscopo(efeito.scope),
-					jaAplicada ? undefined : (d) => this.camposDaRecompensa(d, efeito),
+					jaAplicada || tetoVisual ? undefined : (d) => this.camposDaRecompensa(d, efeito),
 				);
 			});
 		});

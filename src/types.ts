@@ -449,7 +449,15 @@ export type EngineAction =
 	  }
 	| { tipo: "RETENTAR_EFEITO"; effectId: string }
 	| { tipo: "EFEITO_CONCLUIDO"; effectId: string }
-	| { tipo: "EFEITO_FALHOU"; effectId: string; motivo: MotivoFalhaTecnica; mensagem: string };
+	| { tipo: "EFEITO_FALHOU"; effectId: string; motivo: MotivoFalhaTecnica; mensagem: string }
+	/**
+	 * Extensão documentada (v1.3.0, Fase 3): visualização de um bloco 3D
+	 * (`mol3d`/`sim3d`). O redutor (`src/engine-visual.ts`) só enfileira
+	 * `APLICAR_RECOMPENSA` com a chave `visual:<docId>:<blocoId>:<YYYY-MM-DD>`
+	 * — 1/bloco/dia pelo anti-duplicação da outbox e teto de 5/dia — e nunca
+	 * escreve XP direto.
+	 */
+	| { tipo: "REGISTRAR_VISUALIZACAO_3D"; docId: string; blocoId: string; diaCivil: string };
 
 export type TipoAcao = EngineAction["tipo"];
 

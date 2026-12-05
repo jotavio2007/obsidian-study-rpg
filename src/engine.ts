@@ -27,6 +27,7 @@ import {
 } from "./engine-bateria";
 import { gateGerado, resultadoCacaErro, resultadoSimuladoModulo, submeterCacaErro, submeterSimuladoModulo } from "./engine-gate";
 import { avaliarProvaProficiencia } from "./engine-proficiencia";
+import { registrarVisualizacao3d } from "./engine-visual";
 import {
 	concluirPonte,
 	diagnosticoGerado,
@@ -147,6 +148,7 @@ const REDUTORES: { [T in TipoAcao]: Redutor<T> } = {
 	SUBMETER_SIMULADO_MODULO: submeterSimuladoModulo,
 	RESULTADO_SIMULADO_MODULO: resultadoSimuladoModulo,
 	AVALIAR_PROVA_PROFICIENCIA: avaliarProvaProficiencia,
+	REGISTRAR_VISUALIZACAO_3D: registrarVisualizacao3d,
 	RETENTAR_EFEITO: retentarEfeito,
 	EFEITO_CONCLUIDO: efeitoConcluido,
 	EFEITO_FALHOU: efeitoFalhou,
