@@ -50,6 +50,22 @@ describe("MemoriaIA.registrar", () => {
 		const { memoria } = criarMemoria();
 		assert.equal(await memoria.ler("memoria_coder.md"), "");
 	});
+
+	it("ler devolve o conteúdo registrado (com o cabeçalho)", async () => {
+		const { memoria } = criarMemoria();
+		await memoria.registrar("memoria_tutor.md", "Trecho registrado para leitura.");
+		const texto = await memoria.ler("memoria_tutor.md");
+		assert.match(texto, /Trecho registrado para leitura\./);
+		assert.ok(texto.startsWith(CABECALHO_MEMORIA_IA));
+	});
+
+	it("perfil_treino_rotina.md (Fase 4): registrar acrescenta apêndice datado", async () => {
+		const { memoria } = criarMemoria();
+		await memoria.registrar("perfil_treino_rotina.md", "Treino de hoje: 3 séries.");
+		const texto = await memoria.ler("perfil_treino_rotina.md");
+		assert.match(texto, /## 2026-12-05/);
+		assert.match(texto, /Treino de hoje: 3 séries\./);
+	});
 });
 
 describe("MemoriaIA.compactarAgora", () => {

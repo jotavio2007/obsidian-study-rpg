@@ -299,6 +299,97 @@ describe("UI Tutor KF — erros técnicos, modo e feature flag", () => {
 	});
 });
 
+describe("UI Tutor KF — Orquestrador: requisição ativa, expiração e resposta tardia", () => {
+	// Divisão de cobertura (Fase 5 — QA): o que é mecânica do CLIENTE vive em
+	// src/orquestrador.test.ts (Fase 2) e NÃO é duplicado aqui — o fio (GET
+	// /v1/status, POST /v1/cancel, descarte por requestEpoch no cliente, orçamento
+	// de 30 s/deadlineMs, teto atômico de 2 chamadas externas e bloqueio de
+	// privacidade no fallback-ts). Aqui fica o que a TELA do Tutor mostra (ou deixa
+	// de mostrar) nesses mesmos cenários: indicador de trabalho durante a
+	// requisição ativa, erro bloqueado recuperável quando a espera expira e
+	// nenhuma repintura quando a resposta chega depois do fechamento do modal.
+	async function aguardarSpinner(r: ElementoFalso, texto: string, tentativas = 200): Promise<void> {
+		for (let i = 0; i < tentativas; i++) {
+			if (porClasse(r, "srpg-spinner-texto").some((el) => el.textContent.includes(texto))) return;
+			await new Promise<void>((resolver) => setImmediate(resolver));
+		}
+		throw new Error(`spinner "${texto}" não apareceu. Tela: ${r.textContent.slice(0, 400)}`);
+	}
+
+	it("enquanto a requisição está ativa, o modal mostra o indicador de trabalho e só avança quando a resposta chega", async () => {
+		const amb = await criarAmbienteKF();
+		const modal = await abrirTutor(amb);
+		const r = raiz(modal);
+		assert.equal(porTag(r, "textarea").length, 2, "diagnóstico pronto antes da submissão");
+		// Segura a resposta de avaliarDiagnostico: a janela da requisição ativa.
+		let liberar!: () => void;
+		const segurada = new Promise<void>((resolver) => {
+			liberar = resolver;
+		});
+		amb.ia.antesDeResponder = async (operacao) => {
+			if (operacao === "avaliarDiagnostico") await segurada;
+		};
+		for (const area of porTag(r, "textarea")) digitar(area, "certo");
+		clicar(r, "Submeter Resposta");
+		await aguardarSpinner(r, "Avaliando suas respostas do diagnóstico…");
+		assert.equal(porTag(r, "textarea").length, 0, "nada a responder enquanto a requisição está ativa");
+		assert.equal(porClasse(r, "srpg-spinner-texto").length, 1);
+		// A resposta chega: o spinner some e a Ponte aparece.
+		liberar();
+		amb.ia.antesDeResponder = null;
+		await esperar(amb);
+		assert.equal(porClasse(r, "srpg-spinner-texto").length, 0);
+		assert.equal(amb.controlador.estado(NOTA_A)?.faseAtual, "PONTE_INTUITIVA");
+		assert.match(r.textContent, /Ponte Intuitiva/);
+		modal.close();
+	});
+
+	it("3 timeouts de espera (TIMEOUT) mostram o erro bloqueado com Tentar novamente", async () => {
+		const amb = await criarAmbienteKF();
+		// Expiração da espera no lado da IA: 3 tentativas, todas por timeout.
+		amb.ia.roteirizar("gerarDiagnostico", { falha: "TIMEOUT" }, { falha: "TIMEOUT" }, { falha: "TIMEOUT" });
+		const modal = await abrirTutor(amb);
+		const r = raiz(modal);
+		assert.equal(amb.ia.contar("gerarDiagnostico"), 3, "as 3 tentativas foram por timeout");
+		const [erro] = porClasse(r, "srpg-kf__erro");
+		assert.ok(erro, r.textContent);
+		assert.match(erro.textContent, /3\/3/);
+		assert.equal(porTag(r, "textarea").length, 0);
+		clicar(erro, "Tentar novamente");
+		await esperar(amb);
+		assert.equal(porClasse(r, "srpg-kf__erro").length, 0);
+		assert.equal(porTag(r, "textarea").length, 2, "o retry recupera o diagnóstico");
+		modal.close();
+	});
+
+	it("resposta tardia após fechar o modal não repinta a tela nem dispara novas chamadas", async () => {
+		const amb = await criarAmbienteKF();
+		const modal = await abrirTutor(amb);
+		const r = raiz(modal);
+		let liberar!: () => void;
+		const segurada = new Promise<void>((resolver) => {
+			liberar = resolver;
+		});
+		amb.ia.antesDeResponder = async (operacao) => {
+			if (operacao === "avaliarDiagnostico") await segurada;
+		};
+		for (const area of porTag(r, "textarea")) digitar(area, "certo");
+		clicar(r, "Submeter Resposta");
+		await aguardarSpinner(r, "Avaliando suas respostas do diagnóstico…");
+		const avaliacoesAntes = amb.ia.contar("avaliarDiagnostico");
+		modal.close();
+		assert.equal(r.children.length, 0, "modal fechado");
+		// A resposta tardia chega depois do fechamento: a tela fechada não é repintada
+		// (o fluxo continua no estado — a Ponte é gerada — mas sem repintar o modal).
+		liberar();
+		amb.ia.antesDeResponder = null;
+		await esperar(amb);
+		assert.equal(r.children.length, 0, "modal fechado não deve ser repintado pela resposta tardia");
+		assert.equal(amb.ia.contar("avaliarDiagnostico"), avaliacoesAntes, "a operação tardia não é repetida após o fechamento");
+		assert.equal(amb.controlador.estado(NOTA_A)?.faseAtual, "PONTE_INTUITIVA");
+	});
+});
+
 describe("UI Gate do Módulo e Prova de Proficiência v2", () => {
 	it("3 blocos concluídos liberam o Gate: caça-erro e simulado de 5 questões abertas sem dicas", async () => {
 		const amb = await criarAmbienteKF({ notas: { [NOTA_A]: { materia: "calculo" }, [NOTA_B]: { materia: "calculo" }, [NOTA_C]: { materia: "calculo" } } });

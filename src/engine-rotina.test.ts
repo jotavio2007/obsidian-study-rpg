@@ -86,6 +86,18 @@ describe("dispatchRotina — pureza", () => {
 		assert.equal(ativa.nextSessao?.sessionId, "sessao-1");
 	});
 
+	it("INICIAR_ROTINA recusa referenceTimezone vazio (a sessão precisa do fuso de referência)", () => {
+		const semFuso = dispatchRotina(null, [], [], {
+			tipo: "INICIAR_ROTINA",
+			sessionId: "x",
+			startedAtMs: 1,
+			civilStartDate: "2026-12-02",
+			referenceTimezone: "",
+		});
+		assert.equal(semFuso.stateChanged, false);
+		assert.equal(semFuso.nextSessao, null);
+	});
+
 	it("INICIAR_ROTINA após sessão terminal cria uma sessão nova", () => {
 		const r = dispatchRotina(sessaoAtiva({ state: "completed" }), [], [], {
 			tipo: "INICIAR_ROTINA",
