@@ -23,6 +23,8 @@ export interface ContextoUI {
 	abrirCadastro(caminho: string): void;
 	/** Abre o modal "Gerar trilha por lista" (Fase 2). */
 	abrirTrilha(): void;
+	/** Abre o modal Treino & Rotina (v1.3.0, Fase 4). */
+	abrirRotina(): void;
 	/** Abre o Tutor Kumon-Feynman da nota (cria ou retoma a sessão). */
 	abrirTutor(caminho: string): void;
 	/** Abre o Gate do Módulo (`materia::pasta`). */

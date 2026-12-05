@@ -7,7 +7,9 @@ import { ControladorKF, MENSAGEM_MOTOR_V1 } from "./src/controller";
 import { diaCivilHoje } from "./src/dates";
 import { fnv1a32 } from "./src/engine-util";
 import { MemoriaIA, compactacaoExtrativa } from "./src/memoria-ia";
+import { GerenciadorDitadoOffline } from "./src/ditado-offline";
 import { ModalCall } from "./src/modal-call";
+import { ModalRotina } from "./src/modal-rotina";
 import { MotorEstudo } from "./src/motor";
 import { separarFrontMatter } from "./src/frontmatter";
 import { CadastroNotaModal, TrilhaModal } from "./src/modal";
@@ -210,6 +212,8 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 	syncRag!: SincronizadorRag;
 	/** Memória IA em `_Memoria_IA/` (v1.3.0, Fase 2). */
 	memoriaIA!: MemoriaIA;
+	/** Rascunhos de ditado offline da rotina (v1.3.0, Fase 4). */
+	private ditadoRotina!: GerenciadorDitadoOffline;
 	/** Download verificado das bibliotecas 3D (v1.3.0, Fase 3). */
 	private gerenciadorBundles3d!: GerenciadorBundles3D;
 	/** Pool global de contextos WebGL (v1.3.0, Fase 3). */
@@ -296,6 +300,13 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 			motor: this.engine,
 			ia: this.ia,
 			notify: (mensagem) => void new Notice(mensagem, 8000),
+		});
+
+		// Ditado offline da rotina (Fase 4): rascunhos em `<plugin>/drafts/`
+		// via `Vault.adapter` (fora do índice do vault, como as libs 3D).
+		this.ditadoRotina = new GerenciadorDitadoOffline({
+			diretorioRascunhos: `${this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`}/drafts`,
+			adapter: this.criarAdaptadorBinarioLibs(),
 		});
 
 		// Blocos 3D (Fase 3): pool global de contextos WebGL + download
@@ -403,6 +414,12 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 		});
 
 		this.addCommand({
+			id: "abrir-treino-rotina",
+			name: "Abrir Treino & Rotina",
+			callback: () => this.abrirRotina(),
+		});
+
+		this.addCommand({
 			id: "reconciliar-sessoes",
 			name: "Reconciliar sessões pendentes",
 			callback: () => {
@@ -476,6 +493,7 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 		await this.ia.resetDiarioSeNecessario(); // persistido antes de qualquer requisição de IA
 		await this.engine.inicializar(); // reconciliação → varredura de decaimento
 		await this.kf.iniciar(); // retomada da outbox do Tutor: reexecuta efeitos PENDENTE (FALHOU espera RETENTAR)
+		await this.kf.recuperarRotina(); // retomada da outbox de rotina: reenvia pendentes (XP idempotente)
 	}
 
 	async abrirCockpit(): Promise<void> {
@@ -654,6 +672,30 @@ export default class StudyRpgPlugin extends Plugin implements ContextoUI {
 			aoReceberResposta: (texto) => {
 				void this.memoriaIA.registrar("memoria_tutor.md", `Tutor (chamada): ${texto.slice(0, 500)}`);
 			},
+		});
+		this.abrirModal(modal);
+	}
+
+	/** Abre o modal Treino & Rotina (v1.3.0, Fase 4). */
+	abrirRotina(): void {
+		const modal = new ModalRotina({
+			app: this.app,
+			controlador: this.kf,
+			orquestrador: this.clienteOrquestrador,
+			ditado: this.ditadoRotina,
+			registrarMemoria: (texto) => this.memoriaIA.registrar("perfil_treino_rotina.md", texto),
+			lerPerfilTreino: () => this.memoriaIA.ler("perfil_treino_rotina.md"),
+			agoraMs: () => Date.now(),
+			fusoHorario: () => {
+				try {
+					return Intl.DateTimeFormat().resolvedOptions().timeZone ?? "America/Sao_Paulo";
+				} catch {
+					return "America/Sao_Paulo";
+				}
+			},
+			isPrivate: this.engine.dados.privacidadePadrao !== "publico",
+			notify: (mensagem) => void new Notice(mensagem, 8000),
+			aoFechar: (m) => this.modalFechado(m),
 		});
 		this.abrirModal(modal);
 	}

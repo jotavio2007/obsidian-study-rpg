@@ -1139,3 +1139,41 @@
 	padding: 12px;
 	white-space: pre-wrap;
 }
+
+/* v1.3.0 — Fase 4: Treino & Rotina. */
+.srpg-rotina {
+	max-height: 85dvh;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	min-width: 0;
+	padding-left: max(0px, env(safe-area-inset-left));
+	padding-right: max(0px, env(safe-area-inset-right));
+	overflow-wrap: anywhere;
+}
+
+.srpg-rotina__botoes {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.srpg-rotina__status {
+	font-weight: 600;
+}
+
+.srpg-rotina__plano {
+	white-space: pre-wrap;
+}
+
+.srpg-rotina__rascunho {
+	font-size: 0.9em;
+	opacity: 0.85;
+}
+
+.srpg-rotina__icone {
+	display: inline-flex;
+	vertical-align: middle;
+	margin-right: 6px;
+}

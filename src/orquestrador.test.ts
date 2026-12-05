@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+	caminhoRotaOrquestrador,
 	ClienteOrquestrador,
 	ESPERA_LOCAL_MS,
 	ESPERA_NUVEM_MS,
@@ -359,5 +360,13 @@ describe("ClienteOrquestrador — modo offline força local", () => {
 		assert.equal(resultado.ok, false);
 		if (!resultado.ok) assert.match(resultado.mensagem, /sem fallback/);
 		assert.equal(amb.http.requisicoes.length, 1);
+	});
+});
+
+describe("caminhoRotaOrquestrador — rota rot (Fase 4)", () => {
+	it("a rota rot usa o endpoint de chat existente (o backend não tem /v1/rot dedicado)", () => {
+		assert.equal(caminhoRotaOrquestrador("rot"), "/v1/chat");
+		assert.equal(caminhoRotaOrquestrador("chat"), "/v1/chat");
+		assert.equal(caminhoRotaOrquestrador("call_turn"), "/v1/call/turn");
 	});
 });

@@ -21,6 +21,7 @@ import {
 	textoStreak,
 } from "./apresentacao";
 import type { ContextoUI } from "./contexto";
+import { PREFIXO_EVENTO_SERIE, sessaoRotinaAtiva, xpDoEventoRotina } from "./engine-rotina";
 import type { ItemMapa, Mapa, PrerequisitoMapa } from "./mapa";
 import { ESCUDOS_MAXIMOS, NIVEL_DOMINIO_MAXIMO, resetarMissoesSeNecessario, todasMissoesConcluidas, type NomeMissao } from "./math";
 import {
@@ -55,6 +56,7 @@ export class CockpitView extends ItemView {
 	private mapaEl!: HTMLElement;
 	private cartaoEl!: HTMLElement;
 	private missoesEl!: HTMLElement;
+	private rotinaEl!: HTMLElement;
 	private filaEl!: HTMLElement;
 	private aba: Aba = "cockpit";
 	private tokenMapa = 0;
@@ -130,6 +132,7 @@ export class CockpitView extends ItemView {
 		this.mapaEl = this.raiz.createDiv({ cls: "srpg-aba-corpo", attr: { role: "tabpanel" } });
 		this.cartaoEl = this.cockpitEl.createDiv({ cls: "srpg-secao srpg-cartao" });
 		this.missoesEl = this.cockpitEl.createDiv({ cls: "srpg-secao" });
+		this.rotinaEl = this.cockpitEl.createDiv({ cls: "srpg-secao" });
 		this.filaEl = this.cockpitEl.createDiv({ cls: "srpg-secao" });
 
 		this.registerEvent(this.app.workspace.on("file-open", () => this.aoMudarArquivoAtivo()));
@@ -189,6 +192,7 @@ export class CockpitView extends ItemView {
 			return;
 		}
 		this.renderMissoes();
+		this.renderRotina();
 		await Promise.all([this.renderCartao(), this.renderFila()]);
 	}
 
@@ -319,6 +323,33 @@ export class CockpitView extends ItemView {
 		} else {
 			card.createDiv({ cls: "srpg-dica", text: "Conclua as 3 para liberar +50 XP (soma apenas no XP geral)." });
 		}
+	}
+
+	/* --------------------------- Treino & Rotina ---------------------------- */
+
+	/** Cartão "Treino & Rotina" (v1.3.0, Fase 4): sessão ativa ou CTA para abrir o modal. */
+	private renderRotina(): void {
+		const el = this.rotinaEl;
+		el.empty();
+		const card = el.createDiv({ cls: "srpg-card" });
+		const topo = card.createDiv({ cls: "srpg-linha srpg-linha--entre" });
+		topo.createEl("h3", { cls: "srpg-titulo", text: "Treino & Rotina" });
+		const sessao = sessaoRotinaAtiva(this.ctx.engine.dados.sessoesRotina);
+		if (!sessao) {
+			card.createDiv({ cls: "srpg-dica", text: "Nenhum treino em andamento." });
+		} else {
+			const series = sessao.processedEventIds.filter((e) => e.startsWith(PREFIXO_EVENTO_SERIE)).length;
+			const xp = sessao.processedEventIds.reduce((acc, e) => acc + (xpDoEventoRotina(e) ?? 0), 0);
+			const estado = sessao.state === "active" ? "em andamento" : "pausado";
+			topo.createSpan({ cls: "srpg-chip", text: sessao.state === "active" ? "▶ Em andamento" : "⏸ Pausado" });
+			card.createDiv({ cls: "srpg-dica", text: `Treino ${estado} — iniciado em ${sessao.civilStartDate} · ${series} série(s) · +${xp} XP.` });
+		}
+		criarBotao(
+			card,
+			sessao ? "Retomar treino" : "Abrir Treino & Rotina",
+			() => this.ctx.abrirRotina(),
+			{ classe: "srpg-btn--v13", desabilitado: this.ocupado },
+		);
 	}
 
 	private async resgatarBonus(): Promise<void> {

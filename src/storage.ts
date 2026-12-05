@@ -22,6 +22,7 @@ import {
 	type NotaEsperada,
 	type ProvedorIA,
 	type RegraPasta,
+	type SessaoRotina,
 	type SnapshotGlobal,
 	type StorageAdapter,
 	type SyncRagEstado,
@@ -192,6 +193,7 @@ export function dadosPadrao(): DadosPlugin {
 		orquestrador: { url: URL_ORQUESTRADOR_PADRAO, orchestratorMode: ORQUESTRADOR_MODO_PADRAO, enableCloudPlanner: true },
 		privacidadePadrao: "privado",
 		syncRag: { nextSyncRevision: 0, fila: [], pendingDeletionDocIds: [], reindexSessionId: null },
+		sessoesRotina: {},
 	};
 }
 
@@ -343,6 +345,31 @@ function sanitizarSyncRag(bruto: unknown): SyncRagEstado {
 	};
 }
 
+/** Sessões de Treino & Rotina malformadas são descartadas (nunca propagam `NaN`/`undefined` ao motor). */
+function sanitizarSessoesRotina(bruto: unknown): Record<string, SessaoRotina> {
+	if (!ehObjeto(bruto)) return {};
+	const estados = new Set(["active", "paused", "completed", "abandoned"]);
+	const saida: Record<string, SessaoRotina> = {};
+	for (const [chave, item] of Object.entries(bruto)) {
+		if (!ehObjeto(item)) continue;
+		if (typeof item.sessionId !== "string" || item.sessionId === "" || item.sessionId !== chave) continue;
+		if (typeof item.startedAtMs !== "number" || !Number.isFinite(item.startedAtMs) || item.startedAtMs < 0) continue;
+		if (typeof item.civilStartDate !== "string" || !parseDataCivil(item.civilStartDate)) continue;
+		if (typeof item.referenceTimezone !== "string" || item.referenceTimezone === "") continue;
+		if (typeof item.state !== "string" || !estados.has(item.state)) continue;
+		if (!Array.isArray(item.processedEventIds) || !item.processedEventIds.every((e) => typeof e === "string" && e !== "")) continue;
+		saida[chave] = {
+			sessionId: item.sessionId,
+			startedAtMs: item.startedAtMs,
+			civilStartDate: item.civilStartDate,
+			referenceTimezone: item.referenceTimezone,
+			state: item.state as SessaoRotina["state"],
+			processedEventIds: [...new Set(item.processedEventIds)],
+		};
+	}
+	return saida;
+}
+
 function sanitizarSnapshot(bruto: unknown): SnapshotGlobal | null {
 	if (!ehObjeto(bruto)) return null;
 	for (const chave of ["xpGeral", "streakDias", "escudos", "ultimoMarcoEscudoXp"] as const) {
@@ -452,6 +479,7 @@ export function sanitizarDados(bruto: Record<string, unknown>): ResultadoSanitiz
 		orquestrador: sanitizarOrquestrador(bruto.orquestrador),
 		privacidadePadrao: resolverNivelPrivacidade(bruto.privacidadePadrao),
 		syncRag: sanitizarSyncRag(bruto.syncRag),
+		sessoesRotina: sanitizarSessoesRotina(bruto.sessoesRotina),
 	} as DadosPlugin;
 
 	return { dados, avisos };

@@ -112,6 +112,8 @@ export interface DadosPlugin {
 	privacidadePadrao: NivelPrivacidade;
 	/** Estado da sincronização RAG (v1.3.0): relógio lógico, fila e remoções pendentes. */
 	syncRag: SyncRagEstado;
+	/** Sessões de Treino & Rotina por `sessionId` (v1.3.0, Fase 4). */
+	sessoesRotina: Record<string, SessaoRotina>;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -220,7 +222,12 @@ export interface CandidataIntercalacao {
  */
 export type RecompensaPayload =
 	| { campo: "srpg_dominio"; notaPath: string; valorFinal: number }
-	| { campo: "xp"; xpDelta: number; materiaModulo?: string }
+	/**
+	 * `diaCivil` (extensão v1.3.0, Fase 4): dia civil em que o XP e o streak
+	 * são contabilizados. Só a rotina o preenche (com a `civilStartDate` da
+	 * sessão); sem ele, o destino contabiliza no dia da aplicação, como antes.
+	 */
+	| { campo: "xp"; xpDelta: number; materiaModulo?: string; diaCivil?: string }
 	| { campo: "hpPercentual"; hpAlvoPercentual: 0 | 50 | 100; notaPath?: string };
 
 export type FrontmatterUpdatePayload = {
@@ -866,12 +873,27 @@ export interface SessaoRotina {
 	processedEventIds: string[];
 }
 
+/**
+ * Ações do motor de Treino & Rotina (v1.3.0, Fase 4 — `src/engine-rotina.ts`).
+ * O motor é puro e separado do motor Kumon-Feynman: `dispatchRotina(sessao,
+ * outbox, aplicadas, acao)` nunca toca no estado do Tutor. `EVENTO_ROTINA`
+ * (e o evento opcional de `CONCLUIR_ROTINA`) enfileira `APLICAR_RECOMPENSA`
+ * com `effectId` determinístico `rotina:<sessionId>:<eventId>`.
+ */
+export type AcaoRotina =
+	| { tipo: "INICIAR_ROTINA"; sessionId: string; startedAtMs: number; civilStartDate: string; referenceTimezone: string }
+	| { tipo: "PAUSAR_ROTINA"; sessionId: string }
+	| { tipo: "RETOMAR_ROTINA"; sessionId: string }
+	| { tipo: "CONCLUIR_ROTINA"; sessionId: string; eventoConclusao?: { eventId: string; xpDelta: number } }
+	| { tipo: "ABANDONAR_ROTINA"; sessionId: string }
+	| { tipo: "EVENTO_ROTINA"; sessionId: string; eventId: string; xpDelta: number; rotulo: string };
+
 /* ========================================================================== */
 /* v1.3.0 — Fase 2: cliente do Orquestrador, chamada e memória (PROMPT v55)    */
 /* ========================================================================== */
 
 /** Rotas do backend que aceitam tarefa rastreada (`taskId` + polling de status). */
-export type RotaOrquestrador = "chat" | "call_turn" | "doc_parse" | "transcribe" | "speak" | "chem_3d";
+export type RotaOrquestrador = "chat" | "call_turn" | "doc_parse" | "transcribe" | "speak" | "chem_3d" | "rot";
 
 /** Estado de uma chamada de voz/vídeo com o Tutor (src/modal-call.ts). */
 export type EstadoChamada = "inativa" | "ouvindo" | "pensando" | "falando" | "encerrada";

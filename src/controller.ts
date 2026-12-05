@@ -20,11 +20,15 @@ import {
 	type LeitorVault,
 } from "./controller-contexto";
 import { corrigirProva, prepararProva, type PreparoProva, type ProvaProficienciaKF, type ResultadoProva } from "./controller-proficiencia";
+import { diaCivilHoje, parseDataCivil } from "./dates";
 import { CAP_TENTATIVAS_TECNICAS, detectarModoDenso, dispatch, type EngineResultSemSessao } from "./engine";
-import { aplicarMarcosEscudo } from "./math";
+import { dispatchRotina, effectIdRotina, sessaoRotinaAtiva, XP_CONCLUSAO_ROTINA, type ResultadoRotina } from "./engine-rotina";
+import { aplicarMarcosEscudo, avaliarStreak } from "./math";
 import { blocoKFDoFrontmatter, dominioKFDoFrontmatter, escreverDominioKF, escreverFrontmatterKF, nomeMateriaValido } from "./notas";
+import { planoRecuperacaoRotina } from "./rotina-persistencia";
 import { FilaSerial } from "./storage";
 import type {
+	AcaoRotina,
 	ChamadaIAPayload,
 	DadosPlugin,
 	EngineAction,
@@ -35,6 +39,7 @@ import type {
 	MotivoFalhaTecnica,
 	Notificar,
 	PendingEffect,
+	SessaoRotina,
 } from "./types";
 import { MAX_BONUS_VISUAL_POR_DIA } from "./types";
 import { descreverErro } from "./util";
@@ -92,6 +97,13 @@ export interface ErroTecnicoKF {
 type Commit =
 	| { tipo: "ok"; res: EngineResultSemSessao }
 	| { tipo: "sem-mudanca"; res: EngineResultSemSessao }
+	| { tipo: "falha-persistencia"; mensagem: string }
+	| { tipo: "congelado" | "bloqueado" | "encerrado" };
+
+/** Commit da rotina (espelho de `Commit`, com o resultado de `dispatchRotina`). */
+type CommitRotina =
+	| { tipo: "ok"; res: ResultadoRotina }
+	| { tipo: "sem-mudanca"; res: ResultadoRotina }
 	| { tipo: "falha-persistencia"; mensagem: string }
 	| { tipo: "congelado" | "bloqueado" | "encerrado" };
 
@@ -307,6 +319,118 @@ export class ControladorKF {
 		return this.despachar({ global: true }, { tipo: "REGISTRAR_VISUALIZACAO_3D", docId, blocoId, diaCivil });
 	}
 
+	/* ------------------------- Treino & Rotina (Fase 4) ------------------------ */
+
+	/** Sessão de rotina ativa (ou pausada) mais recente, ou `null`. */
+	sessaoRotinaAtiva(): SessaoRotina | null {
+		return sessaoRotinaAtiva(this.motor.dados.sessoesRotina);
+	}
+
+	/** Sessão de rotina por `sessionId` (qualquer estado), ou `null`. */
+	sessaoRotina(sessionId: string): SessaoRotina | null {
+		return this.motor.dados.sessoesRotina[sessionId] ?? null;
+	}
+
+	/** Inicia uma sessão de Treino & Rotina (sem efeito quando já há uma ativa). */
+	iniciarSessaoRotina(referenceTimezone: string): Promise<ResultadoComando> {
+		if (this.sessaoRotinaAtiva()) return Promise.resolve({ ok: true, mudou: false });
+		return this.despacharRotina({
+			tipo: "INICIAR_ROTINA",
+			sessionId: this.gerarId(),
+			startedAtMs: this.agora().getTime(),
+			civilStartDate: diaCivilHoje(this.agora()),
+			referenceTimezone,
+		});
+	}
+
+	/** Pausa / retoma / abandona a sessão de rotina. */
+	pausarSessaoRotina(sessionId: string): Promise<ResultadoComando> {
+		return this.despacharRotina({ tipo: "PAUSAR_ROTINA", sessionId });
+	}
+
+	retomarSessaoRotina(sessionId: string): Promise<ResultadoComando> {
+		return this.despacharRotina({ tipo: "RETOMAR_ROTINA", sessionId });
+	}
+
+	abandonarSessaoRotina(sessionId: string): Promise<ResultadoComando> {
+		return this.despacharRotina({ tipo: "ABANDONAR_ROTINA", sessionId });
+	}
+
+	/**
+	 * Conclui a sessão e registra o evento de conclusão (+20 XP, idempotente
+	 * por `rotina:<sessionId>:conclusao`) no MESMO despacho/commit.
+	 */
+	concluirSessaoRotina(sessionId: string): Promise<ResultadoComando> {
+		return this.despacharRotina({
+			tipo: "CONCLUIR_ROTINA",
+			sessionId,
+			eventoConclusao: { eventId: "conclusao", xpDelta: XP_CONCLUSAO_ROTINA },
+		});
+	}
+
+	/** Registra um evento da sessão (ex.: `serie-1`, +5 XP, idempotente). */
+	registrarEventoRotina(sessionId: string, eventId: string, xpDelta: number, rotulo: string): Promise<ResultadoComando> {
+		return this.despacharRotina({ tipo: "EVENTO_ROTINA", sessionId, eventId, xpDelta, rotulo });
+	}
+
+	/**
+	 * Recuperação da outbox de rotina (pós-reload): aplica o plano de
+	 * recuperação num commit atômico (remarcar + reenfileirar com o mesmo
+	 * `effectId` determinístico) e drena a outbox para reenviar os
+	 * pendentes — o destino nunca aplica o mesmo XP duas vezes.
+	 */
+	async recuperarRotina(): Promise<{ reenviados: number; remarcados: number }> {
+		if (this.encerrado || this.motor.bloqueado || this.congelamento) return { reenviados: 0, remarcados: 0 };
+		const plano = planoRecuperacaoRotina(this.motor.dados);
+		if (plano.reenviar.length === 0 && plano.reenfileirar.length === 0 && plano.remarcar.length === 0) {
+			return { reenviados: 0, remarcados: 0 };
+		}
+		const aplicado = await this.mutationQueue.executar(async () => {
+			const d = this.motor.dados;
+			const sessoesRotina = { ...d.sessoesRotina };
+			for (const item of plano.remarcar) {
+				const s = sessoesRotina[item.sessionId];
+				if (s && !s.processedEventIds.includes(item.eventId)) {
+					sessoesRotina[item.sessionId] = { ...s, processedEventIds: [...s.processedEventIds, item.eventId] };
+				}
+			}
+			const outbox = [...d.outbox];
+			for (const item of plano.reenfileirar) {
+				const effectId = effectIdRotina(item.sessionId, item.eventId);
+				if (outbox.some((e) => e.effectId === effectId)) continue;
+				outbox.push({
+					effectId,
+					scope: "GLOBAL",
+					tipo: "APLICAR_RECOMPENSA",
+					payload: { campo: "xp", xpDelta: item.xpDelta, diaCivil: item.diaCivil },
+					status: "PENDENTE",
+					tentativasTecnicas: 0,
+					recompensaChave: effectId,
+				});
+			}
+			try {
+				await this.motor.storage.salvarTransacional(() => {
+					const vivo = this.motor.dados;
+					const todos = { sessoesRotina, outbox };
+					return {
+						dados: { ...vivo, ...todos },
+						confirmar: () => {
+							Object.assign(vivo, todos);
+						},
+					};
+				});
+				return true;
+			} catch (erro) {
+				this.congelar(`Não foi possível gravar a recuperação do Treino & Rotina (${descreverErro(erro)}). Nada foi confirmado.`, null);
+				return false;
+			}
+		});
+		if (!aplicado) return { reenviados: 0, remarcados: 0 };
+		this.avisarMudanca();
+		void this.processarOutbox();
+		return { reenviados: plano.reenviar.length + plano.reenfileirar.length, remarcados: plano.remarcar.length };
+	}
+
 	/** Fecha a Ponte Intuitiva (candidatas de intercalação coletadas agora). */
 	async concluirPonte(notaPath: string): Promise<ResultadoComando> {
 		const recusa = this.recusaMotorV1();
@@ -451,6 +575,65 @@ export class ControladorKF {
 			case "encerrado":
 				return { ok: false, motivo: "encerrado", mensagem: "O plugin foi descarregado." };
 		}
+	}
+
+	/** Despacho de rotina (espelho de `despachar`, com o commit atômico próprio). */
+	private async despacharRotina(acao: AcaoRotina): Promise<ResultadoComando> {
+		const commit = await this.mutationQueue.executar(() => this.commitarRotina(acao));
+		switch (commit.tipo) {
+			case "ok":
+				if (commit.res.effects.some((e) => e.tipo === "PROCESSAR_OUTBOX")) void this.processarOutbox();
+				return { ok: true, mudou: true };
+			case "sem-mudanca":
+				return { ok: true, mudou: false };
+			case "falha-persistencia":
+				return { ok: false, motivo: "persistencia", mensagem: commit.mensagem };
+			case "congelado":
+				return { ok: false, motivo: "congelado", mensagem: this.congelamento?.mensagem ?? "Gravação pendente: toque em Tentar novamente." };
+			case "bloqueado":
+				return { ok: false, motivo: "bloqueado", mensagem: "O data.json está bloqueado (veja os avisos do Study RPG)." };
+			case "encerrado":
+				return { ok: false, motivo: "encerrado", mensagem: "O plugin foi descarregado." };
+		}
+	}
+
+	/**
+	 * Commit atômico da rotina: sessão + outbox + `recompensasAplicadasIds`
+	 * num ÚNICO `saveData` (`salvarTransacional`). Falha ⇒ nada é confirmado
+	 * e o gesto pode ser repetido (o motor é idempotente por `eventId`).
+	 */
+	private async commitarRotina(acao: AcaoRotina): Promise<CommitRotina> {
+		if (this.encerrado) return { tipo: "encerrado" };
+		if (this.motor.bloqueado) return { tipo: "bloqueado" };
+		if (this.congelamento) return { tipo: "congelado" };
+		const d = this.motor.dados;
+		const sessao = d.sessoesRotina[acao.sessionId] ?? null;
+		const res = dispatchRotina(sessao, d.outbox, d.recompensasAplicadasIds, acao);
+		if (!res.stateChanged) return { tipo: "sem-mudanca", res };
+		try {
+			await this.motor.storage.salvarTransacional(() => {
+				const vivo = this.motor.dados;
+				const sessoesRotina = { ...vivo.sessoesRotina };
+				if (res.nextSessao) sessoesRotina[res.nextSessao.sessionId] = res.nextSessao;
+				const todos: Partial<DadosPlugin> = {
+					sessoesRotina,
+					outbox: res.nextOutbox,
+					recompensasAplicadasIds: res.nextAplicadas,
+				};
+				return {
+					dados: { ...vivo, ...todos },
+					confirmar: () => {
+						Object.assign(vivo, todos);
+					},
+				};
+			});
+		} catch (erro) {
+			const mensagem = `Não foi possível gravar o progresso do Treino & Rotina (${descreverErro(erro)}). Nada foi confirmado; toque em Tentar novamente.`;
+			this.congelar(mensagem, null);
+			return { tipo: "falha-persistencia", mensagem };
+		}
+		this.avisarMudanca();
+		return { tipo: "ok", res };
 	}
 
 	private rotear(alvo: AlvoKF, acao: EngineAction): { estado: KumonFeynmanSaveState | null; modulo: ModuloProgressState | null } {
@@ -727,8 +910,30 @@ export class ControladorKF {
 		if (payload.campo === "xp") {
 			const delta = Math.max(0, Math.trunc(payload.xpDelta));
 			const xpGeral = d.xpGeral + delta;
-			const escudos = aplicarMarcosEscudo(xpGeral, d.ultimoMarcoEscudoXp, d.escudos);
-			const campos: Partial<DadosPlugin> = { xpGeral, escudos: escudos.escudos, ultimoMarcoEscudoXp: escudos.ultimoMarcoEscudoXp };
+			// XP de rotina (`diaCivil` = `civilStartDate` da sessão): o streak é
+			// avaliado NESSA data — nunca no dia da drenagem. Só avança quando
+			// a data é >= `ultimoEstudo` (um dia já contabilizado depois dela
+			// não volta atrás); sem `diaCivil`, o comportamento é o de antes.
+			let streakDias = d.streakDias;
+			let ultimoEstudo = d.ultimoEstudo;
+			let escudosBase = d.escudos;
+			if (payload.diaCivil && parseDataCivil(payload.diaCivil) && (d.ultimoEstudo === null || payload.diaCivil >= d.ultimoEstudo)) {
+				const avaliado = avaliarStreak(
+					{ streakDias: d.streakDias, ultimoEstudo: d.ultimoEstudo, escudos: d.escudos, diaFolgaSemana: d.diaFolgaSemana },
+					payload.diaCivil,
+				);
+				streakDias = avaliado.streakDias;
+				ultimoEstudo = avaliado.ultimoEstudo;
+				escudosBase = avaliado.escudos;
+			}
+			const escudos = aplicarMarcosEscudo(xpGeral, d.ultimoMarcoEscudoXp, escudosBase);
+			const campos: Partial<DadosPlugin> = {
+				xpGeral,
+				escudos: escudos.escudos,
+				ultimoMarcoEscudoXp: escudos.ultimoMarcoEscudoXp,
+				streakDias,
+				ultimoEstudo,
+			};
 			const materiaModulo = payload.materiaModulo ?? this.materiaModuloDoEscopo(efeito.scope);
 			const materia = materiaModulo ? materiaDoModulo(materiaModulo) : null;
 			if (materia !== null && nomeMateriaValido(materia)) {

@@ -55,6 +55,7 @@ describe("Estado padrão (SPEC §2.1)", () => {
 			orquestrador: { url: "http://127.0.0.1:8000", orchestratorMode: "auto", enableCloudPlanner: true },
 			privacidadePadrao: "privado",
 			syncRag: { nextSyncRevision: 0, fila: [], pendingDeletionDocIds: [], reindexSessionId: null },
+			sessoesRotina: {},
 		});
 	});
 

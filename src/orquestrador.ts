@@ -117,6 +117,12 @@ export function caminhoRotaOrquestrador(rota: RotaOrquestrador): string {
 			return "/v1/audio/speak";
 		case "chem_3d":
 			return "/v1/chem/3d";
+		case "rot":
+			// Rota ROT (Treino & Rotina, Fase 4): o backend NÃO tem endpoint
+			// dedicado `/v1/rot` — a rota reutiliza `/v1/chat` e o roteador
+			// do backend classifica o conteúdo de treino/rotina (coordenador
+			// local). O prompt ROT + o guardrail vivem no plugin.
+			return "/v1/chat";
 	}
 }
 
@@ -270,7 +276,7 @@ export class ClienteOrquestrador {
 
 	/** Executa um turno de chat ou de chamada no Orquestrador (com fallback-ts guardado). */
 	async executarTurno(op: {
-		rota: "chat" | "call_turn";
+		rota: "chat" | "call_turn" | "rot";
 		conteudo: ConteudoMultimodal;
 		isPrivate?: unknown;
 		categoria?: ExecutionPathCategoria;
@@ -296,7 +302,7 @@ export class ClienteOrquestrador {
 
 	private async executarTurnoInterno(
 		op: {
-			rota: "chat" | "call_turn";
+			rota: "chat" | "call_turn" | "rot";
 			conteudo: ConteudoMultimodal;
 			isPrivate?: unknown;
 			categoria?: ExecutionPathCategoria;
