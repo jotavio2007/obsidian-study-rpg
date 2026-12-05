@@ -1060,3 +1060,9 @@
 		grid-template-columns: 1fr;
 	}
 }
+
+/* v1.3.0 — alvo de toque dos componentes novos: >= 48px (T7 legado permanece 44px). */
+.srpg-btn--v13 {
+	min-height: 48px;
+	min-width: 48px;
+}

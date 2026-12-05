@@ -106,6 +106,12 @@ export interface DadosPlugin {
 	recompensasAplicadasIds: string[];
 	/** HP percentual Kumon-Feynman por nota (destino de `APLICAR_RECOMPENSA { campo: "hpPercentual" }`). */
 	hpKumonFeynman: Record<string, number>;
+	/** Configuração do Orquestrador local (v1.3.0): URL, modo e planner. O token local NÃO vive aqui. */
+	orquestrador: ConfigOrquestrador;
+	/** Nível de privacidade padrão para notas/contextos sem opt-in explícito (v1.3.0, fail-closed: "privado"). */
+	privacidadePadrao: NivelPrivacidade;
+	/** Estado da sincronização RAG (v1.3.0): relógio lógico, fila e remoções pendentes. */
+	syncRag: SyncRagEstado;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -584,4 +590,266 @@ export interface ModuloProgressState {
 	feedbackCacaErro?: string;
 	/** Extensão: resultados do último simulado avaliado (exibição). */
 	resultadosSimulado?: ResultadoQuestaoSimulado[];
+}
+
+/* ========================================================================== */
+/* v1.3.0 — Orquestrador, privacidade, contratos compartilhados (PROMPT v55)    */
+/* ========================================================================== */
+
+/**
+ * Segredos do Orquestrador (v1.3.0):
+ * - As chaves novas do Orquestrador ficam EXCLUSIVAMENTE em `~/.orquestrador_secrets.json`
+ *   (0600, umask 077, fora do vault e do repositório) ou no cabeçalho efêmero
+ *   `X-Provider-Keys` (JSON compacto <= 2_048 bytes, allowlist `google_ai_studio`,
+ *   `openrouter`, `groq`, sanitizado em logs e erros, nunca enviado quando
+ *   `isPrivate !== false` ou `orchestratorMode === "local"`).
+ * - O token local fica em `~/.orquestrador_token` (0600) e NUNCA é persistido em `data.json`.
+ * - Permissão de arquivo (0600) NÃO é criptografia nem proteção de hardware: quem lê o
+ *   disco com as permissões do usuário lê o segredo. As chaves antigas dos provedores
+ *   (`provedoresIA` em `DadosPlugin`) são preservadas para retrocompatibilidade v1.2.0.
+ */
+
+/** Nível de opt-in de privacidade (D1): "privado" é o padrão por omissão (fail-closed). */
+export type NivelPrivacidade = "privado" | "padrao" | "publico";
+
+/** Modo efetivo do Orquestrador. */
+export type OrchestratorMode = "local" | "cloud" | "auto";
+
+/** URL fixa do backend local do Orquestrador. */
+export const URL_ORQUESTRADOR_PADRAO = "http://127.0.0.1:8000";
+
+/** Modo padrão do Orquestrador. */
+export const ORQUESTRADOR_MODO_PADRAO: OrchestratorMode = "auto";
+
+/** Configuração persistida do Orquestrador (sem segredos: o token vive fora do vault). */
+export interface ConfigOrquestrador {
+	/** URL do backend local. Sempre `http://127.0.0.1:8000` nesta versão. */
+	url: string;
+	/** Modo de roteamento. Padrão: "auto". */
+	orchestratorMode: OrchestratorMode;
+	/** Habilita o CloudPlannerCoordinator. Padrão: true. */
+	enableCloudPlanner: boolean;
+}
+
+/** Provedores externos aceitos no cabeçalho efêmero `X-Provider-Keys`. */
+export type ProvedorExternoChave = "google_ai_studio" | "openrouter" | "groq";
+
+/** Teto do cabeçalho `X-Provider-Keys` (JSON compacto). */
+export const MAX_X_PROVIDER_KEYS_BYTES = 2_048;
+
+/** Estados de uma tarefa no backend (Seção 2 do PROMPT v55). */
+export type TaskStatusState = "queued" | "running" | "cancel_requested" | "cancelled" | "completed" | "failed";
+
+/** Estágio operacional de uma tarefa (enquanto `state` é a autoridade terminal). */
+export type ExecutionStage = "queued" | "planning" | "routing" | "loading_model" | "inferring" | "synthesizing" | "finalizing" | "done";
+
+/** Tipos de resultado de tarefa entregues por `GET /v1/status`. */
+export type TaskResultKind = "chat" | "call_turn" | "doc_parse" | "transcribe" | "speak" | "chem_3d" | "control";
+
+/** Envelope de resultado de tarefa. `payload: null` só é permitido quando `kind === "control"`. */
+export interface TaskResultEnvelope {
+	kind: TaskResultKind;
+	payload?: Record<string, unknown> | null;
+}
+
+/** Envelope de erro de tarefa (sanitizado: sem stack traces, caminhos internos, tokens ou chaves). */
+export interface TaskErrorEnvelope {
+	code: string;
+	message: string;
+	retryable: boolean;
+}
+
+/** Envelope de estado de tarefa (`GET /v1/status?taskId=...`). */
+export interface TaskStatusEnvelope {
+	taskId: string;
+	state: TaskStatusState;
+	stage: ExecutionStage;
+	executionPath?: string;
+	result?: TaskResultEnvelope;
+	error?: TaskErrorEnvelope;
+	cancelRequestedAtMs?: number;
+	updatedAtMs: number;
+}
+
+/** Telemetria do servidor, sempre presente em `GET /v1/status`. */
+export interface TelemetriaServidor {
+	ok: boolean;
+	activeModel: string | null;
+	switchingFrom: string | null;
+	switchingTo: string | null;
+	memAvailableBytes: number;
+	thermalLoad: string;
+	activeTasksCount: number;
+	activeTombstonesCount: number;
+}
+
+/** Sessão unificada do plugin (teclado, chamada de voz ou chamada de vídeo). */
+export type TipoSessaoUnificada = "teclado" | "voz_call" | "video_call";
+
+/** Contexto mínimo de uma sessão unificada. */
+export interface SessaoUnificada {
+	tipo: TipoSessaoUnificada;
+	taskId?: string;
+	/** `true` por omissão (fail-closed). */
+	isPrivate: boolean;
+	orchestratorMode: OrchestratorMode;
+}
+
+/* ------------------------- executionPath (Seção 0.1) ----------------------- */
+
+/**
+ * Formato estrito: `^(local|auto|cloud):(ollama|cloud|cloud->ollama|fallback-ts|offline):(COD|EXA|BIO|MED|QUI|VIS|TRA|ROT|GER|ERR|CANCEL)$`
+ * - Segmento 1: modo efetivo aplicado (forçado para `local` sempre que `isPrivate !== false`).
+ * - Segmento 2: caminho técnico efetivamente executado.
+ * - Segmento 3: categoria funcional (`ERR` quando rejeitado/falho, `CANCEL` quando cancelado).
+ */
+export const EXECUTION_PATH_REGEX = /^(local|auto|cloud):(ollama|cloud|cloud->ollama|fallback-ts|offline):(COD|EXA|BIO|MED|QUI|VIS|TRA|ROT|GER|ERR|CANCEL)$/;
+
+export type ExecutionPathModo = "local" | "auto" | "cloud";
+export type ExecutionPathCaminho = "ollama" | "cloud" | "cloud->ollama" | "fallback-ts" | "offline";
+export type ExecutionPathCategoria = "COD" | "EXA" | "BIO" | "MED" | "QUI" | "VIS" | "TRA" | "ROT" | "GER" | "ERR" | "CANCEL";
+
+/**
+ * Matriz exaustiva de pares (modo, caminho) permitidos. Qualquer outro par é inválido.
+ * `cloud:ollama:*` é exclusivamente o Bunker Offline Ollama após falha/esgotamento
+ * externo em requisição pública; `cloud:fallback-ts:*` é sempre rejeitado.
+ */
+export const CAMINHOS_PERMITIDOS_POR_MODO: Record<ExecutionPathModo, readonly ExecutionPathCaminho[]> = {
+	local: ["ollama", "offline"],
+	auto: ["ollama", "cloud", "cloud->ollama", "fallback-ts", "offline"],
+	cloud: ["cloud", "cloud->ollama", "ollama", "offline"],
+};
+
+/* ------------------------- Limites multimodais (bytes) --------------------- */
+
+/** Texto agregado (soma de todos os campos textuais, UTF-8): 64 KiB. */
+export const LIMITE_TEXTO_BYTES = 65_536;
+/** Imagem decodificada (cada): 2 MiB. */
+export const LIMITE_IMAGEM_BYTES = 2_097_152;
+/** Imagem pós-decodificação: 4096x4096 px. */
+export const LIMITE_IMAGEM_PIXELS = 16_777_216;
+/** Máximo de imagens por requisição. */
+export const MAX_IMAGENS = 4;
+/** Áudio decodificado: 3 MiB. */
+export const LIMITE_AUDIO_BYTES = 3_145_728;
+/** Máximo de partes de áudio por requisição. */
+export const MAX_AUDIO_PARTES = 1;
+/** Duração real do áudio pós-decodificação: 60_000 ms. */
+export const LIMITE_AUDIO_MS = 60_000;
+/** Teto combinado decodificado: 15 MiB. */
+export const LIMITE_COMBINADO_BYTES = 15_728_640;
+/** Corpo HTTP bruto: 21 MiB. */
+export const LIMITE_CORPO_HTTP_BYTES = 22_020_096;
+/** Teto serializado de `result.payload` em `/v1/status`: 256 KiB. */
+export const LIMITE_PAYLOAD_STATUS_BYTES = 262_144;
+
+export type MimeImagem = "image/jpeg" | "image/png" | "image/webp";
+export type MimeAudio = "audio/wav" | "audio/webm" | "audio/mp4" | "audio/ogg";
+
+/** Uma parte de conteúdo multimodal. */
+export type ParteConteudo =
+	| { tipo: "texto"; texto: string }
+	| { tipo: "imagem"; mime: MimeImagem; image_base64: string; larguraPx?: number; alturaPx?: number }
+	| { tipo: "audio"; mime: MimeAudio; audio_base64: string; durationMs?: number };
+
+/** Contrato multimodal: texto simples ou lista de partes. */
+export type ConteudoMultimodal = string | ParteConteudo[];
+
+/* ------------------------- RAG e sincronização ----------------------------- */
+
+/** Estado de revisões de um documento no RAG (`doc_revisions`). */
+export interface EstadoRevisaoDoc {
+	latest_revision: number;
+	deleted_revision: number;
+	is_deleted: boolean;
+	is_private: boolean;
+}
+
+/** Ação de reindexação pública (`/v1/rag/reindex`). */
+export type AcaoReindex = "start" | "batch" | "manifest" | "commit" | "invalidate";
+
+/** Página do manifesto paginado de reindexação (só documentos públicos elegíveis). */
+export interface ManifestoReindex {
+	reindexSessionId: string;
+	snapshotRevision: number;
+	manifestPageIndex: number;
+	manifestDocIdsChunk: string[];
+	isFinalManifestPage: boolean;
+	confirmedDocIds: string[];
+}
+
+/** Operação na fila de sincronização RAG do plugin. */
+export interface EntradaFilaSyncRag {
+	docId: string;
+	docRevision: number;
+	operationSequence: number;
+	op: "ingest" | "delete";
+	contentHash: string;
+	status: "pendente" | "enviado" | "confirmado";
+	updatedAt: number;
+}
+
+/** Estado persistido da sincronização RAG no plugin. */
+export interface SyncRagEstado {
+	/** Relógio lógico monotônico compartilhado para `docRevision` e `snapshotRevision`. */
+	nextSyncRevision: number;
+	/** Fila de operações a enviar ao backend, em ordem de `operationSequence`. */
+	fila: EntradaFilaSyncRag[];
+	/** DocIds com remoção pendente de confirmação remota. */
+	pendingDeletionDocIds: string[];
+	/** Sessão de reindexação ativa, se houver. */
+	reindexSessionId: string | null;
+}
+
+/* ------------------------- _Memoria_IA / Treino / 3D / XP ----------------- */
+
+/** Arquivos de memória persistida em `_Memoria_IA/`. */
+export type ArquivoMemoriaIA = "memoria_tutor.md" | "memoria_coder.md" | "perfil_treino_rotina.md" | "contexto_ativo.md";
+
+/** Teto estrito de tokens no arquivo de memória persistido. */
+export const TETO_TOKENS_MEMORIA_ARQUIVO = 500;
+/** Tamanho de entrada/buffer que dispara a compactação pós-commit assíncrona. */
+export const LIMITE_COMPACTACAO_TOKENS = 3_000;
+
+/** Orçamentos de tokens da Memória IA (a refinar por arquivo na Fase 2). */
+export const TOKEN_BUDGETS: Readonly<Record<ArquivoMemoriaIA, number>> = {
+	"memoria_tutor.md": 500,
+	"memoria_coder.md": 500,
+	"perfil_treino_rotina.md": 500,
+	"contexto_ativo.md": 500,
+};
+
+/** Formatos aceitos no bloco `mol3d`. */
+export type FormatoMol3d = "xyz" | "pdb" | "smiles";
+
+/** Requisição de um bloco `mol3d` (validação completa no `contract-validator`). */
+export interface RequisicaoMol3d {
+	blocoId?: string;
+	formato: FormatoMol3d;
+	conteudo: string;
+}
+
+/** Requisição de um bloco `sim3d` (JSON declarativo, validado no `contract-validator`). */
+export interface RequisicaoSim3d {
+	blocoId?: string;
+	cena: Record<string, unknown>;
+}
+
+/** Gramática estrita de ID explícito de bloco: `^[a-zA-Z0-9_-]{1,48}$`. */
+export const BLOCO_ID_REGEX = /^[a-zA-Z0-9_-]{1,48}$/;
+
+/** Teto de bônus visuais de XP por dia (idempotente no destino). */
+export const MAX_BONUS_VISUAL_POR_DIA = 5;
+
+/** Estado de uma sessão de Treino & Rotina. */
+export type EstadoSessaoRotina = "active" | "paused" | "completed" | "abandoned";
+
+/** Sessão de Treino & Rotina (XP e streak sempre na `civilStartDate`). */
+export interface SessaoRotina {
+	sessionId: string;
+	startedAtMs: number;
+	civilStartDate: string;
+	referenceTimezone: string;
+	state: EstadoSessaoRotina;
+	processedEventIds: string[];
 }

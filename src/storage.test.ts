@@ -1,7 +1,7 @@
 // T2 (parte 1) — recuperação de loadData(), sanitização e filas de serialização (saveQueue / frontmatterQueues).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ArmazenamentoSerial, FilaSerial, FilasPorChave, carregarDados, dadosPadrao, sanitizarDados } from "./storage";
+import { ArmazenamentoSerial, FilaSerial, FilasPorChave, carregarDados, criarEstadoPadrao, dadosPadrao, sanitizarDados } from "./storage";
 import { MemoriaStorage } from "./test-helpers";
 
 const AGORA = () => new Date(1_700_000_000_000);
@@ -52,6 +52,9 @@ describe("Estado padrão (SPEC §2.1)", () => {
 			],
 			dataResetProvedores: null,
 			materias: { calculo: { xp: 0 } },
+			orquestrador: { url: "http://127.0.0.1:8000", orchestratorMode: "auto", enableCloudPlanner: true },
+			privacidadePadrao: "privado",
+			syncRag: { nextSyncRevision: 0, fila: [], pendingDeletionDocIds: [], reindexSessionId: null },
 		});
 	});
 
@@ -416,5 +419,69 @@ describe("ArmazenamentoSerial — saveQueue e frontmatterQueues", () => {
 		await Promise.all([inc("Pasta/A.md"), inc("/Pasta//A.md"), inc("Pasta/./A.md")]);
 		assert.equal(base.fm("Pasta/A.md").n, 3);
 		assert.equal(base.maxAtivosPorArquivo, 1);
+	});
+});
+
+describe("Migração v1.3.0 — orquestrador, privacidade e syncRag (PROMPT v55, Fase 0.2)", () => {
+	it("criarEstadoPadrao() é o apelido de dadosPadrao() (nome canônico mantido)", () => {
+		assert.deepEqual(criarEstadoPadrao(), dadosPadrao());
+		assert.notEqual(criarEstadoPadrao(), dadosPadrao());
+	});
+
+	it("legado v1.2.0 sem os campos novos recebe os padrões fail-closed", () => {
+		const { dados } = sanitizarDados({ schemaVersion: 2, xpGeral: 10 });
+		assert.equal(dados.schemaVersion, 2);
+		assert.equal(dados.xpGeral, 10);
+		assert.deepEqual(dados.orquestrador, { url: "http://127.0.0.1:8000", orchestratorMode: "auto", enableCloudPlanner: true });
+		assert.equal(dados.privacidadePadrao, "privado");
+		assert.deepEqual(dados.syncRag, { nextSyncRevision: 0, fila: [], pendingDeletionDocIds: [], reindexSessionId: null });
+	});
+
+	it("valores inválidos dos campos novos voltam ao padrão (fail-closed)", () => {
+		const { dados } = sanitizarDados({
+			orquestrador: { url: "https://exemplo.com:8000", orchestratorMode: "nuvem", enableCloudPlanner: "sim" },
+			privacidadePadrao: "publico-explicito",
+			syncRag: { nextSyncRevision: -5, fila: [{ docId: "" }], pendingDeletionDocIds: "nota.md", reindexSessionId: "" },
+		});
+		assert.deepEqual(dados.orquestrador, { url: "http://127.0.0.1:8000", orchestratorMode: "auto", enableCloudPlanner: true });
+		assert.equal(dados.privacidadePadrao, "privado");
+		assert.deepEqual(dados.syncRag, { nextSyncRevision: 0, fila: [], pendingDeletionDocIds: [], reindexSessionId: null });
+	});
+
+	it("valores válidos dos campos novos são preservados", () => {
+		const { dados } = sanitizarDados({
+			orquestrador: { url: "http://127.0.0.1:8000", orchestratorMode: "local", enableCloudPlanner: false },
+			privacidadePadrao: "publico",
+			syncRag: {
+				nextSyncRevision: 7,
+				fila: [{ docId: "a", docRevision: 3, operationSequence: 1, op: "ingest", contentHash: "h", status: "pendente", updatedAt: 5 }],
+				pendingDeletionDocIds: ["b"],
+				reindexSessionId: "sessao-1",
+			},
+		});
+		assert.equal(dados.orquestrador.orchestratorMode, "local");
+		assert.equal(dados.orquestrador.enableCloudPlanner, false);
+		assert.equal(dados.privacidadePadrao, "publico");
+		assert.equal(dados.syncRag.nextSyncRevision, 7);
+		assert.equal(dados.syncRag.fila.length, 1);
+		assert.deepEqual(dados.syncRag.pendingDeletionDocIds, ["b"]);
+		assert.equal(dados.syncRag.reindexSessionId, "sessao-1");
+	});
+
+	it("chaves desconhecidas continuam preservadas na migração", () => {
+		const { dados } = sanitizarDados({ campoFuturo: { valor: 42 }, outraChave: "x" });
+		const bruto = dados as unknown as Record<string, unknown>;
+		assert.deepEqual(bruto.campoFuturo, { valor: 42 });
+		assert.equal(bruto.outraChave, "x");
+	});
+
+	it("carregarDados() com legado v1.2.0 preenche os padrões sem bloquear", async () => {
+		const base = new MemoriaStorage();
+		base.dadosBrutos = JSON.stringify({ schemaVersion: 2, xpGeral: 3 });
+		const { dados, bloqueado, origem } = await carregarDados(base, { notify: () => undefined, agora: AGORA });
+		assert.equal(bloqueado, false);
+		assert.equal(origem, "arquivo");
+		assert.equal(dados.privacidadePadrao, "privado");
+		assert.equal(dados.orquestrador.url, "http://127.0.0.1:8000");
 	});
 });

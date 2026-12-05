@@ -9,6 +9,9 @@ main.js
 data.json
 data.json.invalid.*
 
+# Checkpoint operacional local da v1.3.0 (nunca versionado)
+PROGRESSO_V1_3.md
+
 # Ruído de editores / sistema
 .DS_Store
 *.log

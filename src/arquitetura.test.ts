@@ -6,6 +6,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { contemChaveReal } from "./contract-validator";
 
 const RAIZ = process.cwd();
 const ler = (caminho: string): string => readFileSync(join(RAIZ, caminho), "utf8");
@@ -386,7 +387,7 @@ describe("Release — manifest, versões, .gitignore e scripts", () => {
 
 	it(".gitignore ignora node_modules/, main.js e .test-dist/", () => {
 		const linhas = ler(".gitignore").split(/\r?\n/).map((l) => l.trim());
-		for (const alvo of ["node_modules/", "main.js", ".test-dist/"]) assert.ok(linhas.includes(alvo), alvo);
+		for (const alvo of ["node_modules/", "main.js", ".test-dist/", "PROGRESSO_V1_3.md"]) assert.ok(linhas.includes(alvo), alvo);
 	});
 
 	it("script `test`: limpa .test-dist antes de compilar, sem globs de shell, e usa o runner nativo do Node", () => {
@@ -442,5 +443,62 @@ describe("Release — .github/workflows/release.yml", () => {
 		assert.match(bloco, /make_latest: true/);
 		for (const arquivo of ["main.js", "manifest.json", "styles.css"]) assert.match(bloco, new RegExp(`^\\s+${arquivo.replace(".", "\\.")}$`, "m"), arquivo);
 		assert.equal((yml.match(/softprops\/action-gh-release@v2/g) ?? []).length, 1);
+	});
+});
+
+/* v1.3.0 — T7 para os componentes novos e segurança (Fase 0.4)              */
+/* ------------------------------------------------------------------------- */
+
+describe("T7 v1.3.0 — alvos de toque >= 48px nos componentes novos", () => {
+	const css = analisarCss(ler("styles.css"));
+
+	it("a classe dos componentes novos da v1.3.0 declara min-height e min-width de 48px", () => {
+		assert.equal(px(declaracaoDe(css.topo, ".srpg-btn--v13", "min-height")), 48);
+		assert.equal(px(declaracaoDe(css.topo, ".srpg-btn--v13", "min-width")), 48);
+	});
+
+	it("os alvos legados continuam em 44px (T7 original preservado)", () => {
+		for (const seletor of [".srpg-btn", ".srpg-select", ".srpg-input", ".srpg-aba"]) {
+			assert.equal(px(declaracaoDe(css.topo, seletor, "min-height")), 44, `${seletor}: min-height`);
+		}
+	});
+});
+
+describe("Segurança v1.3.0 — código dinâmico, chaves e Blob URL (Fase 0.4)", () => {
+	it("nenhum eval() nem new Function() no código do plugin", () => {
+		for (const { nome, texto } of fontesDoPlugin()) {
+			const codigo = semComentarios(texto);
+			assert.doesNotMatch(codigo, /\beval\s*\(/, `${nome}: eval()`);
+			assert.doesNotMatch(codigo, /\bnew\s+Function\s*\(/, `${nome}: new Function()`);
+		}
+	});
+
+	it("nenhuma escrita em innerHTML dinâmico no código do plugin", () => {
+		for (const { nome, texto } of fontesDoPlugin()) {
+			const codigo = semComentarios(texto);
+			assert.doesNotMatch(codigo, /\.innerHTML\s*=/, `${nome}: escrita em innerHTML`);
+		}
+	});
+
+	it("nenhuma chave real de provedor no código do plugin (placeholders curtos não contam)", () => {
+		for (const { nome, texto } of fontesDoPlugin()) {
+			assert.equal(contemChaveReal(semComentarios(texto)), false, `${nome}: chave real presente`);
+		}
+		// Sanidade do detector: casa chaves longas e ignora os placeholders de settings.ts.
+		assert.equal(contemChaveReal("AIza" + "A".repeat(35)), true);
+		assert.equal(contemChaveReal("sk-" + "a".repeat(30)), true);
+		assert.equal(contemChaveReal("gsk_" + "a".repeat(30)), true);
+		assert.equal(contemChaveReal("Chave do Google AI Studio (AIza…)"), false);
+		assert.equal(contemChaveReal("sk-or-…"), false);
+		assert.equal(contemChaveReal("gsk_…"), false);
+	});
+
+	it("Blob URL só é permitido em src/visual-3d.ts e src/modal-call.ts", () => {
+		const permitidos = new Set(["src/visual-3d.ts", "src/modal-call.ts"]);
+		for (const { nome, texto } of fontesDoPlugin()) {
+			if (/createObjectURL|revokeObjectURL/.test(semComentarios(texto))) {
+				assert.ok(permitidos.has(nome), `${nome}: Blob URL fora dos arquivos permitidos`);
+			}
+		}
 	});
 });

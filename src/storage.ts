@@ -4,13 +4,18 @@
  */
 
 import { parseDataCivil } from "./dates";
+import { resolverNivelPrivacidade } from "./contract-validator";
 import { missoesVazias } from "./math";
 import { limparTexto, nomeMateriaValido, normalizarCaminho, normalizarDificuldade } from "./notas";
 import { estruturasKumonFeynmanPadrao, sanitizarEstruturasKumonFeynman } from "./storage-kumon-feynman";
 import {
 	MAX_SESSOES_PROCESSADAS,
+	ORQUESTRADOR_MODO_PADRAO,
 	SCHEMA_VERSION,
+	URL_ORQUESTRADOR_PADRAO,
+	type ConfigOrquestrador,
 	type DadosPlugin,
+	type EntradaFilaSyncRag,
 	type FrontMatter,
 	type MissoesDia,
 	type Notificar,
@@ -19,6 +24,7 @@ import {
 	type RegraPasta,
 	type SnapshotGlobal,
 	type StorageAdapter,
+	type SyncRagEstado,
 	type TransacaoPendente,
 } from "./types";
 import { descreverErro, ehObjeto } from "./util";
@@ -183,7 +189,19 @@ export function dadosPadrao(): DadosPlugin {
 		provedoresIA: provedoresPadrao(),
 		dataResetProvedores: null,
 		materias: { calculo: { xp: 0 } },
+		orquestrador: { url: URL_ORQUESTRADOR_PADRAO, orchestratorMode: ORQUESTRADOR_MODO_PADRAO, enableCloudPlanner: true },
+		privacidadePadrao: "privado",
+		syncRag: { nextSyncRevision: 0, fila: [], pendingDeletionDocIds: [], reindexSessionId: null },
 	};
+}
+
+/**
+ * Apelido documentado de `dadosPadrao()` (nome usado pelo PROMPT v55, Fase 0.2).
+ * O nome canônico no repositório é `dadosPadrao()`; este apelido existe só para
+ * compatibilidade com a nomenclatura do prompt e devolve o mesmo estado inicial.
+ */
+export function criarEstadoPadrao(): DadosPlugin {
+	return dadosPadrao();
 }
 
 /* -------------------------------- Sanitização ------------------------------ */
@@ -267,6 +285,62 @@ function sanitizarMaterias(bruto: unknown): Record<string, { xp: number }> {
 		saida[nome] = { ...objeto, xp: inteiro(objeto.xp, 0) };
 	}
 	return saida;
+}
+
+/** Sanitiza a config do Orquestrador: URL fora de `http://127.0.0.1:8000` volta ao padrão. */
+function sanitizarOrquestrador(bruto: unknown): ConfigOrquestrador {
+	const padrao: ConfigOrquestrador = { url: URL_ORQUESTRADOR_PADRAO, orchestratorMode: ORQUESTRADOR_MODO_PADRAO, enableCloudPlanner: true };
+	if (!ehObjeto(bruto)) return padrao;
+	let url = padrao.url;
+	if (typeof bruto.url === "string") {
+		try {
+			const u = new URL(bruto.url);
+			if (u.protocol === "http:" && u.hostname === "127.0.0.1" && u.port === "8000") url = bruto.url;
+		} catch {
+			// URL inválida: mantém o padrão.
+		}
+	}
+	return {
+		url,
+		orchestratorMode:
+			bruto.orchestratorMode === "local" || bruto.orchestratorMode === "cloud" || bruto.orchestratorMode === "auto"
+				? bruto.orchestratorMode
+				: padrao.orchestratorMode,
+		enableCloudPlanner: typeof bruto.enableCloudPlanner === "boolean" ? bruto.enableCloudPlanner : true,
+	};
+}
+
+/** Sanitiza o estado da sincronização RAG: revisões inválidas voltam a 0; entradas malformadas saem da fila. */
+function sanitizarSyncRag(bruto: unknown): SyncRagEstado {
+	const padrao: SyncRagEstado = { nextSyncRevision: 0, fila: [], pendingDeletionDocIds: [], reindexSessionId: null };
+	if (!ehObjeto(bruto)) return padrao;
+	const nextSyncRevision =
+		typeof bruto.nextSyncRevision === "number" && Number.isSafeInteger(bruto.nextSyncRevision) && bruto.nextSyncRevision >= 0
+			? bruto.nextSyncRevision
+			: 0;
+	const fila: EntradaFilaSyncRag[] = [];
+	if (Array.isArray(bruto.fila)) {
+		for (const item of bruto.fila) {
+			if (!ehObjeto(item)) continue;
+			if (typeof item.docId !== "string" || item.docId === "") continue;
+			if (!Number.isSafeInteger(item.docRevision) || (item.docRevision as number) < 0) continue;
+			if (!Number.isSafeInteger(item.operationSequence)) continue;
+			if (item.op !== "ingest" && item.op !== "delete") continue;
+			if (typeof item.contentHash !== "string") continue;
+			if (item.status !== "pendente" && item.status !== "enviado" && item.status !== "confirmado") continue;
+			if (typeof item.updatedAt !== "number" || !Number.isFinite(item.updatedAt)) continue;
+			fila.push(item as unknown as EntradaFilaSyncRag);
+		}
+	}
+	const pendingDeletionDocIds = Array.isArray(bruto.pendingDeletionDocIds)
+		? [...new Set(bruto.pendingDeletionDocIds.filter((d): d is string => typeof d === "string" && d !== ""))]
+		: [];
+	return {
+		nextSyncRevision,
+		fila,
+		pendingDeletionDocIds,
+		reindexSessionId: typeof bruto.reindexSessionId === "string" && bruto.reindexSessionId !== "" ? bruto.reindexSessionId : null,
+	};
 }
 
 function sanitizarSnapshot(bruto: unknown): SnapshotGlobal | null {
@@ -375,6 +449,9 @@ export function sanitizarDados(bruto: Record<string, unknown>): ResultadoSanitiz
 		provedoresIA: sanitizarProvedores(bruto.provedoresIA),
 		dataResetProvedores: dataOuNula(bruto.dataResetProvedores),
 		materias: sanitizarMaterias(bruto.materias),
+		orquestrador: sanitizarOrquestrador(bruto.orquestrador),
+		privacidadePadrao: resolverNivelPrivacidade(bruto.privacidadePadrao),
+		syncRag: sanitizarSyncRag(bruto.syncRag),
 	} as DadosPlugin;
 
 	return { dados, avisos };
