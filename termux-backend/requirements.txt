@@ -1,0 +1,30 @@
+# Dependências Python puras do Orquestrador (PROMPT v55, Fase 1.1).
+# Pins verificados por pip install (venv isolado) em 2026-12-05.
+# Pacotes nativos Termux (python-pydantic, python-numpy, python-onnxruntime,
+# python-pillow, poppler, ffmpeg) NÃO estão aqui: no Termux eles vêm via pkg e
+# o setup usa `python -m venv --system-site-packages` para reaproveitá-los sem
+# sobrescrevê-los. Neste Linux, o venv isolado instala as rodas puras abaixo.
+fastapi==0.115.12
+uvicorn==0.34.0
+httpx==0.28.1
+huggingface-hub==0.28.1
+pydantic==2.10.6
+# Transitivas puras fixadas (verificadas na instalação):
+starlette==0.46.2
+anyio==4.16.0
+typing-extensions==4.16.0
+annotated-types==0.8.0
+pydantic-core==2.27.2
+h11==0.16.0
+idna==3.21
+certifi==2026.11.20
+httpcore==1.0.9
+click==8.5.1
+fsspec==2026.9.0
+filelock==4.3.3
+packaging==26.4
+pyyaml==6.0.4
+requests==2.34.2
+tqdm==4.70.1
+urllib3==2.8.0
+charset-normalizer==3.5.3

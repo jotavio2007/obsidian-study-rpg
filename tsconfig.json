@@ -20,5 +20,6 @@
     "inlineSourceMap": true,
     "inlineSources": true
   },
-  "include": ["main.ts", "src/**/*.ts"]
+  "include": ["main.ts", "src/**/*.ts"],
+  "exclude": ["termux-backend"]
 }

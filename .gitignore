@@ -12,6 +12,10 @@ data.json.invalid.*
 # Checkpoint operacional local da v1.3.0 (nunca versionado)
 PROGRESSO_V1_3.md
 
+# Bytecode gerado pelos testes Python (nunca versionado)
+__pycache__/
+*.pyc
+
 # Ruído de editores / sistema
 .DS_Store
 *.log
