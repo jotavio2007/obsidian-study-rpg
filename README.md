@@ -1,9 +1,35 @@
 # Study RPG — cockpit de estudos gamificado para o Obsidian
 
-Plugin para o Obsidian (desktop **e** Android) que transforma suas notas em um RPG de estudos: XP, níveis por matéria,
-streak com escudos e dia de folga, revisão espaçada com "HP" por nota, missões diárias e desafios gerados por IA
-(Kumon, Feynman e Prova) e, desde a v1.2.0, o **Tutor Kumon-Feynman**. O contrato técnico está em [`SPEC.md`](SPEC.md)
-e as mudanças da v1.2.0 em [`DELTA_SPEC.md`](DELTA_SPEC.md).
+Plugin para o Obsidian (desktop e Android) que transforma suas notas em um RPG de estudos: você ganha XP,
+sobe de nível por matéria e revisa no ritmo certo, sem sair do vault.
+
+**v1.3.0** · TypeScript · 815 testes automatizados · desktop e Android
+
+## O que ele faz
+
+- **Cockpit de estudos**: nível geral, barra de XP, streak com escudos e dia de folga, missões diárias e fila de revisão.
+- **Revisão espaçada**: cada nota tem "HP" que decai com o abandono; a fila mostra primeiro o que está mais perto de ser esquecido.
+- **Tutor Kumon-Feynman**: blocos progressivos (N1 → N2 → N3) com calibração diagnóstica, ponte intuitiva e fechamento causal, gerados a partir das suas próprias notas.
+- **Mapa de pré-requisitos**: trilha por lista com tópicos bloqueados, disponíveis e dominados.
+- **Desafios com IA**: questões Kumon, Feynman e Prova por cascata de provedores (Gemini, Groq, OpenRouter, Ollama e outros), com modo local-first e privacidade fail-closed por padrão.
+- **Blocos 3D nas notas**: moléculas (`mol3d`) e simulações (`sim3d`) renderizadas dentro da nota.
+- **Treino & Rotina**: sessões de treino com XP e streak integrados ao mesmo cockpit.
+- **Funciona offline**: sessões manuais de revisão, exercícios e simulado não dependem de rede.
+
+## Instalação (Android / BRAT)
+
+1. Instale o plugin **BRAT** (Obsidian42 - BRAT) no Obsidian.
+2. No BRAT, use **Add Beta plugin** e informe `jotavio2007/obsidian-study-rpg`.
+3. Ative **Study RPG** em *Configurações → Plugins da comunidade*.
+
+Cada push na `main` que mude a versão do `manifest.json` publica uma *release* com `main.js`, `manifest.json` e
+`styles.css` (veja [Release](#release)).
+
+O contrato técnico completo está em [`SPEC.md`](SPEC.md) e as mudanças da v1.2.0 em [`DELTA_SPEC.md`](DELTA_SPEC.md).
+
+---
+
+## Detalhes técnicos
 
 ## Novidades da v1.3.0
 
@@ -39,15 +65,6 @@ em hardware real:** plugin no Obsidian Android (Galaxy Tab S11), renderização 
 e restauração na GPU/WebView do tablet), `getUserMedia`/VAD/barge-in, `speechSynthesis` e vozes no WebView
 Android, backend Termux com Ollama real, instalação via BRAT, ditado offline com áudio real, rota ROT com
 saída real do modelo e alvos de toque de 48 px na tela real.
-
-## Instalação (Android / BRAT)
-
-1. Instale o plugin **BRAT** (Obsidian42 - BRAT) no Obsidian.
-2. No BRAT, use **Add Beta plugin** e informe `jotavio2007/obsidian-study-rpg`.
-3. Ative **Study RPG** em *Configurações → Plugins da comunidade*.
-
-Cada push na `main` que mude a versão do `manifest.json` publica uma *release* com `main.js`, `manifest.json` e
-`styles.css` (veja [Release](#release)).
 
 ## Tutor Kumon-Feynman (v1.2.0)
 
